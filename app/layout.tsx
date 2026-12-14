@@ -18,9 +18,9 @@ const jakarta = Plus_Jakarta_Sans({
 });
 
 export const metadata: Metadata = {
-  title: "Pets & Human | A Wellness Store",
+  title: "Pets & Human | Health & Wellness Store",
   description:
-    "Curated online wellness store for pets and humans — wholesome pet nutrition, calm accessories, dry fruits, nuts, and spices.",
+    "Curated online health and wellness store for pets and humans — wholesome pet nutrition, calm accessories, dry fruits, nuts, and spices.",
 };
 
 export default function RootLayout({

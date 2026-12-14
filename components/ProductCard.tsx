@@ -31,7 +31,7 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
 
   return (
     <>
-      <article className="group flex h-full flex-col overflow-hidden rounded-[1.85rem] border border-warm-border/90 bg-surface shadow-[0_10px_30px_rgba(35,31,26,0.04)] transition-all duration-300 hover:-translate-y-0.5 hover:border-bronze/30 hover:shadow-[0_16px_40px_rgba(47,74,60,0.09)]">
+      <article className="group flex h-full flex-col overflow-hidden rounded-[1.75rem] border border-warm-border/90 bg-surface shadow-[0_10px_30px_rgba(35,31,26,0.04)] transition-all duration-300 hover:-translate-y-0.5 hover:border-bronze/30 hover:shadow-[0_16px_40px_rgba(47,74,60,0.09)] sm:rounded-[1.85rem]">
         {/* Top Curved Product Image */}
         <div className="relative aspect-[4/3] w-full overflow-hidden bg-muted-surface/60">
           <img
@@ -72,7 +72,7 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
               )}
             </div>
 
-            <h3 className="mt-2.5 font-serif text-xl font-semibold leading-snug text-ink">
+            <h3 className="mt-2.5 line-clamp-2 font-serif text-xl font-semibold leading-snug text-ink">
               {product.name}
             </h3>
 
@@ -83,7 +83,7 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
 
           {/* Bottom Price & Actions */}
           <div className="mt-5 border-t border-warm-border/70 pt-4">
-            <div className="flex items-end justify-between gap-2">
+            <div className="flex flex-wrap items-end justify-between gap-x-2 gap-y-3">
               <div>
                 <span className="block text-[11px] uppercase tracking-[0.14em] text-stone-ink">
                   Price
@@ -93,12 +93,12 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setShowDetails(true)}
                   aria-label={`Check details for ${product.name}`}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-warm-border bg-canvas px-3.5 py-2 text-xs font-medium text-ink transition hover:border-bronze/40 hover:bg-muted-surface"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-warm-border bg-canvas px-3 py-2 text-xs font-medium text-ink transition hover:border-bronze/40 hover:bg-muted-surface"
                 >
                   <Eye className="h-3.5 w-3.5 text-bronze" />
                   Check
@@ -107,7 +107,7 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
                 <button
                   type="button"
                   onClick={handleAdd}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white shadow-sm transition-all duration-200 ${
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-all duration-200 ${
                     justAdded
                       ? "bg-terracotta"
                       : "bg-forest hover:bg-forest-dark"
@@ -134,11 +134,11 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
       {/* Calm Quick-View Details Modal */}
       {showDetails && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-ink/45 p-4 backdrop-blur-sm"
           onClick={() => setShowDetails(false)}
         >
           <div
-            className="relative w-full max-w-lg overflow-hidden rounded-[2rem] border border-warm-border bg-surface shadow-2xl"
+            className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-[2rem] border border-warm-border bg-surface shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -172,7 +172,7 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
                 )}
               </div>
 
-              <h3 className="mt-3 font-serif text-3xl font-semibold text-ink">
+              <h3 className="mt-3 font-serif text-2xl font-semibold text-ink sm:text-3xl">
                 {product.name}
               </h3>
 
@@ -190,7 +190,7 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
                 </p>
               </div>
 
-              <div className="mt-6 flex items-center justify-between gap-4 border-t border-warm-border/70 pt-5">
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-warm-border/70 pt-5">
                 <div>
                   <span className="block text-xs text-stone-ink">
                     Store Price

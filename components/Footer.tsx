@@ -8,7 +8,7 @@ export default function Footer() {
   const [logoError, setLogoError] = useState(false);
 
   return (
-    <footer className="relative mt-20">
+    <footer className="relative mt-14 sm:mt-20">
       {/* Soft organic curved wave transition */}
       <div className="overflow-hidden leading-none text-forest-dark">
         <svg
@@ -26,11 +26,11 @@ export default function Footer() {
       </div>
 
       <div className="bg-forest-dark text-[#F5EFE6]">
-        <div className="mx-auto grid max-w-7xl gap-10 px-6 pb-12 pt-8 md:grid-cols-3">
+        <div className="mx-auto grid max-w-7xl gap-8 px-5 pb-12 pt-8 sm:gap-10 sm:px-6 md:grid-cols-3">
           {/* Brand Story */}
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-bronze">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-bronze">
                 {!logoError ? (
                   <img
                     src="/images/Logo.jpeg"
@@ -44,12 +44,12 @@ export default function Footer() {
                   </span>
                 )}
               </div>
-              <div>
+              <div className="min-w-0">
                 <h3 className="font-serif text-2xl font-semibold tracking-wide text-white">
                   Pets &amp; Human
                 </h3>
-                <p className="text-[11px] uppercase tracking-[0.2em] text-[#D7C7B2]">
-                  Online Wellness Store
+                <p className="text-[11px] uppercase tracking-[0.16em] text-[#D7C7B2] sm:tracking-[0.2em]">
+                  Online Health &amp; Wellness Store
                 </p>
               </div>
             </div>
@@ -122,8 +122,8 @@ export default function Footer() {
                 </a>
               </li>
               <li className="flex items-center gap-2.5">
-                <Mail className="h-4 w-4 text-terracotta" />
-                <span>care@petsandhuman.in</span>
+                <Mail className="h-4 w-4 shrink-0 text-terracotta" />
+                <span className="break-all sm:break-normal">care@petsandhuman.in</span>
               </li>
             </ul>
             <p className="pt-1 text-xs text-[#BDB5A9]">
@@ -132,8 +132,8 @@ export default function Footer() {
           </div>
         </div>
 
-        <div className="border-t border-white/10 py-5 text-center text-xs text-[#BDB5A9]">
-          © 2026 Pets &amp; Human — A Wellness Store. All rights reserved.
+        <div className="border-t border-white/10 px-4 py-5 text-center text-xs text-[#BDB5A9]">
+          © 2026 Pets &amp; Human — Health &amp; Wellness Store. All rights reserved.
         </div>
       </div>
     </footer>

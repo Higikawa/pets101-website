@@ -3,6 +3,8 @@
 import { useState, type FormEvent } from "react";
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Minus,
   Plus,
   ShoppingBag,
@@ -12,7 +14,15 @@ import {
 } from "lucide-react";
 import { useCart } from "@/context/CartContext";
 
-export default function CartPanel() {
+interface CartPanelProps {
+  variant?: "sidebar" | "drawer";
+  onClose?: () => void;
+}
+
+export default function CartPanel({
+  variant = "sidebar",
+  onClose,
+}: CartPanelProps) {
   const {
     items,
     itemCount,
@@ -30,8 +40,12 @@ export default function CartPanel() {
   } = useCart();
 
   const [promoInput, setPromoInput] = useState("");
+  const [promoOpen, setPromoOpen] = useState(false);
   const [showCheckoutModal, setShowCheckoutModal] = useState(false);
   const [orderPlaced, setOrderPlaced] = useState(false);
+
+  const isPromoVisible =
+    promoOpen || Boolean(couponCode) || Boolean(couponMessage);
 
   const handleApplyPromo = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -41,27 +55,33 @@ export default function CartPanel() {
   const handleConfirmDemoOrder = () => {
     clearCart();
     setPromoInput("");
+    setPromoOpen(false);
     setOrderPlaced(true);
   };
+
+  const containerClasses =
+    variant === "drawer"
+      ? "flex max-h-[85vh] flex-col overflow-hidden rounded-t-[2rem] border border-warm-border bg-surface shadow-2xl sm:rounded-4xl"
+      : "flex flex-col overflow-hidden rounded-4xl border border-warm-border bg-surface shadow-sm lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)]";
 
   return (
     <>
       <aside
-        id="cart"
+        id={variant === "sidebar" ? "cart" : "cart-drawer"}
         aria-label="Shopping Cart"
-        className="flex flex-col overflow-hidden rounded-4xl border border-warm-border bg-surface shadow-sm lg:sticky lg:top-24 lg:max-h-[calc(100vh-7.5rem)]"
+        className={containerClasses}
       >
         {/* Cart Header */}
-        <div className="flex items-center justify-between border-b border-warm-border/80 bg-muted-surface/45 px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-forest text-white">
+        <div className="flex items-center justify-between gap-2 border-b border-warm-border/80 bg-muted-surface/45 px-5 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-forest text-white">
               <ShoppingBag className="h-4 w-4" />
             </div>
             <div>
               <h2 className="font-serif text-xl font-semibold leading-none text-ink">
                 Your Cart
               </h2>
-              <span className="text-xs text-stone-ink">
+              <span className="mt-1 block text-xs text-stone-ink">
                 {itemCount === 0
                   ? "Empty basket"
                   : `${itemCount} ${itemCount === 1 ? "item" : "items"} selected`}
@@ -69,15 +89,30 @@ export default function CartPanel() {
             </div>
           </div>
 
-          {items.length > 0 && (
-            <button
-              type="button"
-              onClick={clearCart}
-              className="rounded-full px-2.5 py-1 text-xs font-medium text-stone-ink transition hover:bg-surface hover:text-terracotta"
-            >
-              Clear
-            </button>
-          )}
+          <div className="flex items-center gap-1.5">
+            {items.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearCart();
+                  setPromoOpen(false);
+                }}
+                className="rounded-full px-2.5 py-1 text-xs font-medium text-stone-ink transition hover:bg-surface hover:text-terracotta"
+              >
+                Clear
+              </button>
+            )}
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close cart drawer"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-surface text-ink shadow-xs transition hover:bg-muted-surface"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Cart Items List */}
@@ -96,13 +131,13 @@ export default function CartPanel() {
           </div>
         ) : (
           <>
-            <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+            <div className="min-h-[150px] flex-1 space-y-3.5 overflow-y-auto px-4 py-4 sm:px-5">
               {items.map(({ product, quantity }) => {
                 const lineTotal = product.price * quantity;
                 return (
                   <div
                     key={product.id}
-                    className="flex gap-3 rounded-2xl border border-warm-border/75 bg-canvas/70 p-3"
+                    className="flex items-start gap-3.5 rounded-2xl border border-warm-border/75 bg-canvas/75 p-3.5"
                   >
                     {/* Product Thumbnail */}
                     <img
@@ -114,24 +149,24 @@ export default function CartPanel() {
                     {/* Name, Unit Price, Qty Stepper & Line Total */}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-start justify-between gap-2">
-                        <h3 className="truncate text-sm font-semibold text-ink">
+                        <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-ink">
                           {product.name}
                         </h3>
                         <button
                           type="button"
                           onClick={() => removeFromCart(product.id)}
                           aria-label={`Remove ${product.name}`}
-                          className="shrink-0 text-stone-ink/70 transition hover:text-terracotta"
+                          className="mt-0.5 shrink-0 text-stone-ink/70 transition hover:text-terracotta"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
 
-                      <p className="mt-0.5 text-xs text-stone-ink">
+                      <p className="mt-1 text-xs text-stone-ink">
                         ₹{product.price.toLocaleString("en-IN")} × {quantity}
                       </p>
 
-                      <div className="mt-2.5 flex items-center justify-between gap-2">
+                      <div className="mt-3 flex items-center justify-between gap-2">
                         {/* Quantity Stepper */}
                         <div className="inline-flex items-center rounded-full border border-warm-border bg-surface">
                           <button
@@ -170,52 +205,85 @@ export default function CartPanel() {
               })}
             </div>
 
-            {/* Promo Code + Totals Footer */}
+            {/* Collapsible Promo Code + Totals Footer */}
             <div className="border-t border-warm-border/80 bg-muted-surface/35 px-5 py-4">
-              <form onSubmit={handleApplyPromo} className="flex gap-2">
-                <div className="relative flex-1">
-                  <Tag className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-stone-ink" />
-                  <input
-                    type="text"
-                    value={promoInput}
-                    onChange={(e) => setPromoInput(e.target.value)}
-                    placeholder="Code: WELLNESS10"
-                    className="w-full rounded-full border border-warm-border bg-surface py-2 pl-8 pr-3 text-xs text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none"
-                  />
-                </div>
-                {couponCode ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      removeCoupon();
-                      setPromoInput("");
-                    }}
-                    className="rounded-full border border-warm-border bg-surface px-3 py-2 text-xs font-medium text-stone-ink hover:text-ink"
-                  >
-                    Remove
-                  </button>
-                ) : (
-                  <button
-                    type="submit"
-                    className="rounded-full bg-bronze px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#49381F]"
-                  >
-                    Apply
-                  </button>
-                )}
-              </form>
-
-              {couponMessage && (
-                <p
-                  className={`mt-1.5 text-[11px] font-medium ${
-                    couponCode ? "text-forest" : "text-terracotta"
-                  }`}
+              {!isPromoVisible ? (
+                <button
+                  type="button"
+                  onClick={() => setPromoOpen(true)}
+                  className="flex w-full items-center justify-between rounded-2xl border border-dashed border-warm-border bg-surface/75 px-3.5 py-2 text-xs font-medium text-bronze transition hover:border-bronze/40 hover:bg-surface"
                 >
-                  {couponMessage}
-                </p>
+                  <span className="inline-flex items-center gap-2">
+                    <Tag className="h-3.5 w-3.5 text-terracotta" />
+                    Have a promo code?
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5 text-stone-ink" />
+                </button>
+              ) : (
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-bronze">
+                      Promo Code
+                    </span>
+                    {!couponCode && (
+                      <button
+                        type="button"
+                        onClick={() => setPromoOpen(false)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-stone-ink transition hover:text-ink"
+                      >
+                        Hide
+                        <ChevronUp className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <form onSubmit={handleApplyPromo} className="flex gap-2">
+                    <div className="relative flex-1">
+                      <Tag className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-stone-ink" />
+                      <input
+                        type="text"
+                        value={promoInput}
+                        onChange={(e) => setPromoInput(e.target.value)}
+                        placeholder="Code: WELLNESS10"
+                        className="w-full rounded-full border border-warm-border bg-surface py-2 pl-8 pr-3 text-xs text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none"
+                      />
+                    </div>
+                    {couponCode ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          removeCoupon();
+                          setPromoInput("");
+                          setPromoOpen(false);
+                        }}
+                        className="rounded-full border border-warm-border bg-surface px-3 py-2 text-xs font-medium text-stone-ink hover:text-ink"
+                      >
+                        Remove
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        className="rounded-full bg-bronze px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#49381F]"
+                      >
+                        Apply
+                      </button>
+                    )}
+                  </form>
+
+                  {couponMessage && (
+                    <p
+                      className={`mt-1.5 text-[11px] font-medium ${
+                        couponCode ? "text-forest" : "text-terracotta"
+                      }`}
+                    >
+                      {couponMessage}
+                    </p>
+                  )}
+                </div>
               )}
 
               {/* Price Breakdown */}
-              <div className="mt-4 space-y-2 text-sm">
+              <div className="mt-3.5 space-y-2 text-sm">
                 <div className="flex items-center justify-between text-stone-ink">
                   <span>Subtotal</span>
                   <span className="font-medium text-ink">
@@ -224,8 +292,8 @@ export default function CartPanel() {
                 </div>
 
                 {discountAmount > 0 && (
-                  <div className="flex items-center justify-between text-xs text-forest">
-                    <span className="pr-2">{discountLabel}</span>
+                  <div className="flex items-center justify-between gap-2 text-xs text-forest">
+                    <span>{discountLabel}</span>
                     <span className="shrink-0 font-semibold">
                       -₹{discountAmount.toLocaleString("en-IN")}
                     </span>
@@ -233,7 +301,7 @@ export default function CartPanel() {
                 )}
 
                 {discountAmount === 0 && subtotal < 2000 && (
-                  <p className="rounded-xl bg-forest/10 px-3 py-1.5 text-[11px] text-forest">
+                  <p className="rounded-xl bg-forest/10 px-3 py-1.5 text-[11px] leading-relaxed text-forest">
                     Add ₹{(2000 - subtotal).toLocaleString("en-IN")} more for an
                     automatic ₹150 Wellness Basket bonus.
                   </p>
@@ -267,11 +335,11 @@ export default function CartPanel() {
       {/* Local Demo Checkout Modal */}
       {showCheckoutModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1F1B16]/50 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1F1B16]/50 p-4 backdrop-blur-sm"
           onClick={() => setShowCheckoutModal(false)}
         >
           <div
-            className="relative w-full max-w-md rounded-4xl border border-warm-border bg-surface p-7 shadow-2xl"
+            className="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-4xl border border-warm-border bg-surface p-6 shadow-2xl sm:p-7"
             onClick={(e) => e.stopPropagation()}
           >
             <button

@@ -181,8 +181,8 @@ function AmbientSlideArt({ variant }: { variant: SlideItem["artVariant"] }) {
       </svg>
 
       {/* Subtle corner badge showing placeholder status */}
-      <span className="absolute bottom-4 left-4 inline-flex items-center gap-1.5 rounded-full bg-black/25 px-3 py-1 text-[11px] font-medium text-[#EAE2D6]/90 backdrop-blur-sm">
-        <Leaf className="h-3 w-3 text-terracotta" />
+      <span className="absolute left-3.5 top-3.5 inline-flex items-center gap-1.5 rounded-full bg-black/30 px-3 py-1 text-[11px] font-medium text-[#EAE2D6]/90 backdrop-blur-sm sm:left-4 sm:top-4">
+        <Leaf className="h-3 w-3 shrink-0 text-terracotta" />
         {palettes.caption}
       </span>
     </div>
@@ -199,10 +199,7 @@ export default function HeroSlideshow() {
       setActiveIndex((prev) => (prev + 1) % SLIDES.length);
     }, 6500);
     return () => clearInterval(timer);
-  }, [paused]);
-
-  const currentSlide = SLIDES[activeIndex];
-  const isImageLeft = currentSlide.orientation === "image-left";
+  }, [paused, activeIndex]);
 
   const goPrev = () => {
     setActiveIndex((prev) => (prev - 1 + SLIDES.length) % SLIDES.length);
@@ -217,71 +214,90 @@ export default function HeroSlideshow() {
       aria-label="Pets & Human Introduction Slideshow"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
-      className="relative overflow-hidden rounded-[2.25rem] border border-warm-border/70 bg-[#23352B] text-[#FAF6EE] shadow-[0_24px_60px_rgba(34,55,44,0.16)]"
+      className="relative overflow-hidden rounded-[1.75rem] border border-warm-border/70 bg-[#23352B] text-[#FAF6EE] shadow-[0_24px_60px_rgba(34,55,44,0.16)] sm:rounded-[2.25rem]"
     >
-      {/* Main Ambient Split Frame */}
-      <div className="relative grid min-h-[430px] grid-cols-1 md:min-h-[470px] md:grid-cols-12">
-        {/* Visual Side */}
-        <div
-          className={`relative min-h-[250px] md:col-span-6 md:min-h-full ${
-            isImageLeft ? "md:order-1" : "md:order-2"
-          }`}
-        >
-          {currentSlide.image ? (
-            <img
-              src={currentSlide.image}
-              alt={currentSlide.title}
-              className="h-full w-full object-cover brightness-[0.84] contrast-[0.96]"
-            />
-          ) : (
-            <AmbientSlideArt variant={currentSlide.artVariant} />
-          )}
+      {/* Layered Crossfade Stack — all slides share col-start-1 row-start-1 for locked height */}
+      <div className="grid grid-cols-1">
+        {SLIDES.map((slide, idx) => {
+          const isActive = idx === activeIndex;
+          const isImageLeft = slide.orientation === "image-left";
 
-          {/* Soft ambient darkening scrim so the visual is never glaring */}
-          <div className="pointer-events-none absolute inset-0 bg-[#1B2A22]/25" />
+          return (
+            <div
+              key={slide.id}
+              aria-hidden={!isActive}
+              className={`col-start-1 row-start-1 grid grid-cols-1 bg-[#23352B] transition-opacity duration-700 ease-in-out motion-reduce:transition-none md:min-h-[430px] md:grid-cols-12 lg:min-h-[460px] ${
+                isActive ? "z-10 opacity-100" : "pointer-events-none z-0 opacity-0"
+              }`}
+            >
+              {/* Visual Side */}
+              <div
+                className={`relative h-[210px] overflow-hidden transition-all duration-700 ease-in-out motion-reduce:transform-none motion-reduce:transition-none sm:h-[250px] md:col-span-6 md:h-full ${
+                  isImageLeft ? "md:order-1" : "md:order-2"
+                } ${isActive ? "scale-100 opacity-100" : "scale-[1.03] opacity-0"}`}
+              >
+                {slide.image ? (
+                  <img
+                    src={slide.image}
+                    alt={slide.title}
+                    className="h-full w-full object-cover brightness-[0.84] contrast-[0.96]"
+                  />
+                ) : (
+                  <AmbientSlideArt variant={slide.artVariant} />
+                )}
 
-          {/* Seamless Horizontal Fade (Desktop) — no hard dividing line */}
-          <div
-            className={`pointer-events-none absolute inset-y-0 hidden w-40 md:block ${
-              isImageLeft
-                ? "right-0 bg-gradient-to-r from-transparent via-[#23352B]/75 to-[#23352B]"
-                : "left-0 bg-gradient-to-l from-transparent via-[#23352B]/75 to-[#23352B]"
-            }`}
-          />
+                {/* Soft ambient darkening scrim so the visual is never glaring */}
+                <div className="pointer-events-none absolute inset-0 bg-[#1B2A22]/25" />
 
-          {/* Seamless Vertical Fade (Mobile) */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-b from-transparent to-[#23352B] md:hidden" />
-        </div>
+                {/* Seamless Horizontal Fade (Desktop) — no hard dividing line */}
+                <div
+                  className={`pointer-events-none absolute inset-y-0 hidden w-36 md:block lg:w-40 ${
+                    isImageLeft
+                      ? "right-0 bg-gradient-to-r from-transparent via-[#23352B]/75 to-[#23352B]"
+                      : "left-0 bg-gradient-to-l from-transparent via-[#23352B]/75 to-[#23352B]"
+                  }`}
+                />
 
-        {/* Editorial Copy Side */}
-        <div
-          className={`relative z-10 flex flex-col justify-center px-7 pb-14 pt-6 sm:px-10 md:col-span-6 md:py-12 ${
-            isImageLeft
-              ? "md:order-2 md:pl-4 md:pr-12"
-              : "md:order-1 md:pl-12 md:pr-4"
-          }`}
-        >
-          <span className="inline-flex w-fit items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3.5 py-1 text-xs font-medium uppercase tracking-[0.18em] text-[#E6C7A8]">
-            {currentSlide.eyebrow}
-          </span>
+                {/* Seamless Vertical Fade (Mobile) */}
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-b from-transparent to-[#23352B] md:hidden" />
+              </div>
 
-          <h1 className="mt-5 font-serif text-3xl font-semibold leading-[1.12] tracking-wide text-white sm:text-4xl lg:text-[2.85rem]">
-            {currentSlide.title}
-          </h1>
+              {/* Editorial Copy Side */}
+              <div
+                className={`relative z-10 flex flex-col justify-center px-5 py-6 transition-all duration-700 ease-in-out motion-reduce:transform-none motion-reduce:transition-none sm:px-8 sm:py-8 md:col-span-6 md:py-10 lg:py-12 ${
+                  isImageLeft
+                    ? "md:order-2 md:pl-4 md:pr-8 lg:pl-6 lg:pr-12"
+                    : "md:order-1 md:pl-8 md:pr-4 lg:pl-12 lg:pr-6"
+                } ${
+                  isActive
+                    ? "translate-y-0 opacity-100"
+                    : "translate-y-3 opacity-0"
+                }`}
+              >
+                <span className="inline-flex w-fit items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-[11px] font-medium uppercase tracking-[0.16em] text-[#E6C7A8] sm:px-3.5 sm:text-xs sm:tracking-[0.18em]">
+                  {slide.eyebrow}
+                </span>
 
-          <p className="mt-4 max-w-xl text-sm leading-relaxed text-[#DFD8CC] sm:text-base">
-            {currentSlide.description}
-          </p>
+                <h1 className="mt-4 font-serif text-2xl font-semibold leading-[1.14] tracking-wide text-white sm:mt-5 sm:text-4xl lg:text-[2.85rem]">
+                  {slide.title}
+                </h1>
 
-          <div className="mt-6 inline-flex w-fit items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-2 text-xs font-medium text-[#EFE6D8]">
-            <span className="h-2 w-2 rounded-full bg-terracotta" />
-            {currentSlide.highlight}
-          </div>
-        </div>
+                <p className="mt-3 max-w-xl text-sm leading-relaxed text-[#DFD8CC] sm:mt-4 sm:text-base">
+                  {slide.description}
+                </p>
+
+                <div className="mt-5 inline-flex w-fit max-w-full items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-medium text-[#EFE6D8] sm:mt-6 sm:px-4">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-terracotta" />
+                  <span>{slide.highlight}</span>
+                </div>
+              </div>
+            </div>
+          );
+        })}
       </div>
 
-      {/* Bottom Controls: Prev / Soft Pill Dots / Next */}
-      <div className="absolute bottom-4 left-0 right-0 z-20 flex items-center justify-between px-6 sm:px-10">
+      {/* Bottom Controls Bar (In normal document flow so it never overlaps slide text or highlight pill) */}
+      <div className="relative z-20 flex items-center justify-between gap-4 border-t border-white/10 bg-[#1D2D24]/75 px-5 py-3.5 backdrop-blur-sm sm:px-8 sm:py-4 lg:px-10">
         <div className="flex items-center gap-2">
           {SLIDES.map((slide, idx) => {
             const isActive = idx === activeIndex;
@@ -301,23 +317,28 @@ export default function HeroSlideshow() {
           })}
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={goPrev}
-            aria-label="Previous slide"
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-sm transition hover:bg-white/20"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={goNext}
-            aria-label="Next slide"
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-sm transition hover:bg-white/20"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
+        <div className="flex items-center gap-2.5">
+          <span className="hidden text-xs font-medium tracking-wider text-white/60 sm:inline">
+            0{activeIndex + 1} / 0{SLIDES.length}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={goPrev}
+              aria-label="Previous slide"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-sm transition hover:bg-white/20 sm:h-9 sm:w-9"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={goNext}
+              aria-label="Next slide"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-sm transition hover:bg-white/20 sm:h-9 sm:w-9"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       </div>
     </section>

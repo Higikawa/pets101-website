@@ -17,7 +17,7 @@ export default function HomePage() {
       {/* Dual Curved Action Boxes: Store + Guided Recommendation */}
       <section className="mt-8 grid gap-5 sm:mt-10 sm:gap-6 md:grid-cols-2">
         {/* Box 1: Visit Store */}
-        <div className="group relative overflow-hidden rounded-[1.75rem] border border-warm-border bg-surface p-6 shadow-[0_14px_40px_rgba(35,31,26,0.05)] transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_18px_48px_rgba(47,74,60,0.10)] sm:rounded-[2rem] sm:p-8 lg:p-10">
+        <div className="group relative overflow-hidden rounded-[1.75rem] border border-warm-border bg-surface p-6 shadow-[0_14px_40px_rgba(35,31,26,0.05)] transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_18px_48px_rgba(47,74,60,0.10)] sm:rounded-4xl sm:p-8 lg:p-10">
           <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-forest/[0.06] transition-transform duration-500 group-hover:scale-110" />
 
           <div className="relative flex h-full flex-col justify-between gap-6">
@@ -51,7 +51,7 @@ export default function HomePage() {
         </div>
 
         {/* Box 2: Guided Recommendation (New Concept) */}
-        <div className="group relative overflow-hidden rounded-[1.75rem] border border-warm-border bg-gradient-to-br from-[#F6EFE4] via-surface to-[#F3ECE0] p-6 shadow-[0_14px_40px_rgba(94,73,42,0.06)] transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_18px_48px_rgba(94,73,42,0.12)] sm:rounded-[2rem] sm:p-8 lg:p-10">
+        <div className="group relative overflow-hidden rounded-[1.75rem] border border-warm-border bg-linear-to-br from-[#F6EFE4] via-surface to-[#F3ECE0] p-6 shadow-[0_14px_40px_rgba(94,73,42,0.06)] transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_18px_48px_rgba(94,73,42,0.12)] sm:rounded-4xl sm:p-8 lg:p-10">
           <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-terracotta/10 transition-transform duration-500 group-hover:scale-110" />
 
           <div className="relative flex h-full flex-col justify-between gap-6">

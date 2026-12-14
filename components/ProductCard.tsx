@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Image from "next/image";
 import { Check, Eye, Plus, Sparkles, X } from "lucide-react";
 import type { Product } from "@/data/products";
 import { useCart } from "@/context/CartContext";
@@ -33,11 +34,13 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
     <>
       <article className="group flex h-full flex-col overflow-hidden rounded-[1.75rem] border border-warm-border/90 bg-surface shadow-[0_10px_30px_rgba(35,31,26,0.04)] transition-all duration-300 hover:-translate-y-0.5 hover:border-bronze/30 hover:shadow-[0_16px_40px_rgba(47,74,60,0.09)] sm:rounded-[1.85rem]">
         {/* Top Curved Product Image */}
-        <div className="relative aspect-[4/3] w-full overflow-hidden bg-muted-surface/60">
-          <img
+        <div className="relative aspect-4/3 w-full overflow-hidden bg-muted-surface/60">
+          <Image
             src={product.image}
             alt={product.name}
-            className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+            fill
+            sizes="(max-width: 640px) 100vw, (max-width: 1380px) 50vw, 33vw"
+            className="object-cover transition-transform duration-500 group-hover:scale-[1.03]"
           />
 
           {/* Top Pills */}
@@ -57,7 +60,7 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
         </div>
 
         {/* Middle Content */}
-        <div className="flex flex-1 flex-col justify-between p-5">
+        <div className="flex flex-1 flex-col justify-between p-4 sm:p-5">
           <div>
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-stone-ink">
               <span className="rounded-full bg-muted-surface px-2.5 py-0.5 text-bronze">
@@ -134,11 +137,11 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
       {/* Calm Quick-View Details Modal */}
       {showDetails && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-ink/45 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-60 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-sm"
           onClick={() => setShowDetails(false)}
         >
           <div
-            className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-[2rem] border border-warm-border bg-surface shadow-2xl"
+            className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-4xl border border-warm-border bg-surface shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -150,11 +153,13 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
               <X className="h-4 w-4" />
             </button>
 
-            <div className="aspect-[16/10] w-full overflow-hidden bg-muted-surface">
-              <img
+            <div className="relative aspect-16/10 w-full overflow-hidden bg-muted-surface">
+              <Image
                 src={product.image}
                 alt={product.name}
-                className="h-full w-full object-cover"
+                fill
+                sizes="(max-width: 640px) 100vw, 512px"
+                className="object-cover"
               />
             </div>
 

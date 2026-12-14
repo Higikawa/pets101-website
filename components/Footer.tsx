@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { useState } from "react";
 import { Mail, MessageCircle, Phone, ShieldCheck, Truck } from "lucide-react";
@@ -32,9 +33,11 @@ export default function Footer() {
             <div className="flex items-center gap-3">
               <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-bronze">
                 {!logoError ? (
-                  <img
+                  <Image
                     src="/images/Logo.jpeg"
                     alt="Pets & Human Logo"
+                    width={48}
+                    height={48}
                     className="h-full w-full object-cover"
                     onError={() => setLogoError(true)}
                   />

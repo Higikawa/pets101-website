@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Image from "next/image";
 import { ChevronLeft, ChevronRight, Leaf } from "lucide-react";
 
 interface SlideItem {
@@ -237,10 +238,12 @@ export default function HeroSlideshow() {
                 } ${isActive ? "scale-100 opacity-100" : "scale-[1.03] opacity-0"}`}
               >
                 {slide.image ? (
-                  <img
+                  <Image
                     src={slide.image}
                     alt={slide.title}
-                    className="h-full w-full object-cover brightness-[0.84] contrast-[0.96]"
+                    fill
+                    sizes="(max-width: 768px) 100vw, 50vw"
+                    className="object-cover brightness-[0.84] contrast-[0.96]"
                   />
                 ) : (
                   <AmbientSlideArt variant={slide.artVariant} />
@@ -253,13 +256,13 @@ export default function HeroSlideshow() {
                 <div
                   className={`pointer-events-none absolute inset-y-0 hidden w-36 md:block lg:w-40 ${
                     isImageLeft
-                      ? "right-0 bg-gradient-to-r from-transparent via-[#23352B]/75 to-[#23352B]"
-                      : "left-0 bg-gradient-to-l from-transparent via-[#23352B]/75 to-[#23352B]"
+                      ? "right-0 bg-linear-to-r from-transparent via-[#23352B]/75 to-[#23352B]"
+                      : "left-0 bg-linear-to-l from-transparent via-[#23352B]/75 to-[#23352B]"
                   }`}
                 />
 
                 {/* Seamless Vertical Fade (Mobile) */}
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-b from-transparent to-[#23352B] md:hidden" />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-linear-to-b from-transparent to-[#23352B] md:hidden" />
               </div>
 
               {/* Editorial Copy Side */}
@@ -286,7 +289,7 @@ export default function HeroSlideshow() {
                   {slide.description}
                 </p>
 
-                <div className="mt-5 inline-flex w-fit max-w-full items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-medium text-[#EFE6D8] sm:mt-6 sm:px-4">
+                <div className="mt-5 inline-flex w-fit max-w-full items-center gap-2 rounded-2xl border border-white/10 bg-white/6 px-3.5 py-2 text-xs font-medium text-[#EFE6D8] sm:mt-6 sm:px-4">
                   <span className="h-2 w-2 shrink-0 rounded-full bg-terracotta" />
                   <span>{slide.highlight}</span>
                 </div>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import Image from "next/image";
 import {
   CheckCircle2,
   ChevronDown,
@@ -61,13 +62,13 @@ export default function CartPanel({
 
   const containerClasses =
     variant === "drawer"
-      ? "flex max-h-[85vh] flex-col overflow-hidden rounded-t-[2rem] border border-warm-border bg-surface shadow-2xl sm:rounded-4xl"
+      ? "flex max-h-[85vh] flex-col overflow-hidden rounded-t-4xl border border-warm-border bg-surface shadow-2xl sm:rounded-4xl"
       : "flex flex-col overflow-hidden rounded-4xl border border-warm-border bg-surface shadow-sm lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)]";
 
   return (
     <>
       <aside
-        id={variant === "sidebar" ? "cart" : "cart-drawer"}
+        id={variant === "sidebar" ? "cart-sidebar" : "cart-drawer"}
         aria-label="Shopping Cart"
         className={containerClasses}
       >
@@ -140,9 +141,11 @@ export default function CartPanel({
                     className="flex items-start gap-3.5 rounded-2xl border border-warm-border/75 bg-canvas/75 p-3.5"
                   >
                     {/* Product Thumbnail */}
-                    <img
+                    <Image
                       src={product.image}
                       alt={product.name}
+                      width={64}
+                      height={64}
                       className="h-16 w-16 shrink-0 rounded-xl border border-warm-border/60 object-cover"
                     />
 
@@ -335,7 +338,7 @@ export default function CartPanel({
       {/* Local Demo Checkout Modal */}
       {showCheckoutModal && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1F1B16]/50 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-60 flex items-center justify-center bg-[#1F1B16]/50 p-4 backdrop-blur-sm"
           onClick={() => setShowCheckoutModal(false)}
         >
           <div

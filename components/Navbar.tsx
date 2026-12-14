@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
@@ -24,9 +25,11 @@ export default function Navbar() {
         <Link href="/" className="group flex min-w-0 items-center gap-2.5 sm:gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-bronze/20 bg-bronze shadow-sm transition-transform duration-300 group-hover:scale-[1.03] sm:h-11 sm:w-11">
             {!logoError ? (
-              <img
+              <Image
                 src="/images/Logo.jpeg"
                 alt="Pets & Human Logo"
+                width={44}
+                height={44}
                 className="h-full w-full object-cover"
                 onError={() => setLogoError(true)}
               />
@@ -70,6 +73,12 @@ export default function Navbar() {
         {/* Right: Quick Cart Pill */}
         <Link
           href="/store#cart"
+          onClick={(e) => {
+            if (pathname === "/store") {
+              e.preventDefault();
+              window.dispatchEvent(new CustomEvent("pnh:open-cart"));
+            }
+          }}
           className="flex shrink-0 items-center gap-2 rounded-full border border-forest/20 bg-forest/5 px-3 py-2 text-xs font-medium text-forest transition-all duration-200 hover:bg-forest hover:text-white sm:gap-2.5 sm:px-3.5 sm:text-sm"
         >
           <div className="relative">

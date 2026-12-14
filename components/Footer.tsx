@@ -1,0 +1,141 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { Mail, MessageCircle, Phone, ShieldCheck, Truck } from "lucide-react";
+
+export default function Footer() {
+  const [logoError, setLogoError] = useState(false);
+
+  return (
+    <footer className="relative mt-20">
+      {/* Soft organic curved wave transition */}
+      <div className="overflow-hidden leading-none text-forest-dark">
+        <svg
+          viewBox="0 0 1440 90"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          className="h-12 w-full sm:h-16"
+          preserveAspectRatio="none"
+        >
+          <path
+            d="M0,45 C320,98 640,0 980,48 C1180,76 1340,62 1440,34 L1440,90 L0,90 Z"
+            fill="currentColor"
+          />
+        </svg>
+      </div>
+
+      <div className="bg-forest-dark text-[#F5EFE6]">
+        <div className="mx-auto grid max-w-7xl gap-10 px-6 pb-12 pt-8 md:grid-cols-3">
+          {/* Brand Story */}
+          <div className="space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-bronze">
+                {!logoError ? (
+                  <img
+                    src="/images/Logo.jpeg"
+                    alt="Pets & Human Logo"
+                    className="h-full w-full object-cover"
+                    onError={() => setLogoError(true)}
+                  />
+                ) : (
+                  <span className="font-serif text-lg font-semibold text-white">
+                    P&amp;H
+                  </span>
+                )}
+              </div>
+              <div>
+                <h3 className="font-serif text-2xl font-semibold tracking-wide text-white">
+                  Pets &amp; Human
+                </h3>
+                <p className="text-[11px] uppercase tracking-[0.2em] text-[#D7C7B2]">
+                  Online Wellness Store
+                </p>
+              </div>
+            </div>
+            <p className="max-w-sm text-sm leading-relaxed text-[#D8D2C8]">
+              Curated pet nutrition, calm everyday accessories, and wholesome dry
+              fruits, nuts, and spices—delivered directly to your doorstep with
+              thoughtful guidance.
+            </p>
+            <div className="flex flex-wrap gap-3 pt-1 text-xs text-[#E4D7C5]">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1">
+                <Truck className="h-3.5 w-3.5 text-terracotta" />
+                Online Doorstep Delivery
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1">
+                <ShieldCheck className="h-3.5 w-3.5 text-terracotta" />
+                Quality Curated
+              </span>
+            </div>
+          </div>
+
+          {/* Quick Navigation */}
+          <div className="space-y-3">
+            <h4 className="font-serif text-lg font-semibold text-white">
+              Explore
+            </h4>
+            <ul className="space-y-2.5 text-sm text-[#D8D2C8]">
+              <li>
+                <Link href="/" className="transition hover:text-white">
+                  Our Story
+                </Link>
+              </li>
+              <li>
+                <Link href="/store" className="transition hover:text-white">
+                  Visit Online Store
+                </Link>
+              </li>
+              <li>
+                <Link href="/recommend" className="transition hover:text-white">
+                  Guided Product Recommendation
+                </Link>
+              </li>
+            </ul>
+          </div>
+
+          {/* Contact Info (Online-First — No Street Address) */}
+          <div className="space-y-3">
+            <h4 className="font-serif text-lg font-semibold text-white">
+              Contact Us
+            </h4>
+            <p className="text-sm text-[#D8D2C8]">
+              Questions about pet nutrition, wellness picks, or online orders?
+              Reach out anytime.
+            </p>
+            <ul className="space-y-2.5 text-sm text-[#EFE9DF]">
+              <li className="flex items-center gap-2.5">
+                <Phone className="h-4 w-4 text-terracotta" />
+                <a href="tel:+917550086905" className="hover:underline">
+                  +91 75500 86905
+                </a>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <MessageCircle className="h-4 w-4 text-terracotta" />
+                <a
+                  href="https://wa.me/917550086905"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:underline"
+                >
+                  WhatsApp Order Support
+                </a>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <Mail className="h-4 w-4 text-terracotta" />
+                <span>care@petsandhuman.in</span>
+              </li>
+            </ul>
+            <p className="pt-1 text-xs text-[#BDB5A9]">
+              Online Support: Mon – Sat · 10:00 AM – 8:00 PM IST
+            </p>
+          </div>
+        </div>
+
+        <div className="border-t border-white/10 py-5 text-center text-xs text-[#BDB5A9]">
+          © 2026 Pets &amp; Human — A Wellness Store. All rights reserved.
+        </div>
+      </div>
+    </footer>
+  );
+}

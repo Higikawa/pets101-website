@@ -1,69 +1,144 @@
-import Image from "next/image";
+import Link from "next/link";
+import {
+  ArrowRight,
+  HeartHandshake,
+  Leaf,
+  Sparkles,
+  Store,
+} from "lucide-react";
+import HeroSlideshow from "@/components/HeroSlideshow";
 
-export default function Home() {
+export default function HomePage() {
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <div className="mx-auto max-w-7xl px-4 pb-6 pt-6 sm:px-6 lg:pt-8">
+      {/* Ambient Alternating Hero Slideshow */}
+      <HeroSlideshow />
+
+      {/* Dual Curved Action Boxes: Store + Guided Recommendation */}
+      <section className="mt-10 grid gap-6 md:grid-cols-2">
+        {/* Box 1: Visit Store */}
+        <div className="group relative overflow-hidden rounded-[2rem] border border-warm-border bg-surface p-8 shadow-[0_14px_40px_rgba(35,31,26,0.05)] transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_18px_48px_rgba(47,74,60,0.10)] sm:p-10">
+          <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-forest/[0.06] transition-transform duration-500 group-hover:scale-110" />
+
+          <div className="relative flex h-full flex-col justify-between gap-6">
+            <div>
+              <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-forest/10 text-forest">
+                <Store className="h-5 w-5" />
+              </div>
+              <p className="mt-5 text-xs font-semibold uppercase tracking-[0.2em] text-bronze">
+                Curated Online Shelf
+              </p>
+              <h2 className="mt-2 font-serif text-3xl font-semibold text-ink">
+                Explore Our Store
+              </h2>
+              <p className="mt-3 max-w-md text-sm leading-relaxed text-stone-ink">
+                Browse thoughtfully organized essentials for dogs, cats, birds,
+                and human wellness—filter cleanly by category, age, and budget
+                with your cart always in view.
+              </p>
+            </div>
+
+            <div>
+              <Link
+                href="/store"
+                className="inline-flex items-center gap-2.5 rounded-full bg-forest px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition-all duration-200 hover:bg-forest-dark"
+              >
+                Visit Store
+                <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+              </Link>
+            </div>
+          </div>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+
+        {/* Box 2: Guided Recommendation (New Concept) */}
+        <div className="group relative overflow-hidden rounded-[2rem] border border-warm-border bg-gradient-to-br from-[#F6EFE4] via-surface to-[#F3ECE0] p-8 shadow-[0_14px_40px_rgba(94,73,42,0.06)] transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_18px_48px_rgba(94,73,42,0.12)] sm:p-10">
+          <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-terracotta/10 transition-transform duration-500 group-hover:scale-110" />
+
+          <div className="relative flex h-full flex-col justify-between gap-6">
+            <div>
+              <div className="flex items-center gap-3">
+                <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-terracotta/15 text-bronze">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <span className="rounded-full border border-terracotta/30 bg-terracotta/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-bronze">
+                  New Concept
+                </span>
+              </div>
+              <p className="mt-5 text-xs font-semibold uppercase tracking-[0.2em] text-bronze">
+                Guided Wellness Finder
+              </p>
+              <h2 className="mt-2 font-serif text-3xl font-semibold text-ink">
+                Get a Personal Recommendation
+              </h2>
+              <p className="mt-3 max-w-md text-sm leading-relaxed text-stone-ink">
+                Answer a few quick questions and see pre-curated matches across
+                Everyday, Balanced, and Premium tiers—complete with clear
+                reasons why each pick suits you.
+              </p>
+            </div>
+
+            <div>
+              <Link
+                href="/recommend"
+                className="inline-flex items-center gap-2.5 rounded-full bg-bronze px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition-all duration-200 hover:bg-[#49381F]"
+              >
+                Start Recommendation
+                <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+              </Link>
+            </div>
+          </div>
         </div>
-      </main>
+      </section>
+
+      {/* Calm Anti-Amazon Philosophy Strip */}
+      <section className="mt-12 rounded-[2.25rem] border border-warm-border/80 bg-muted-surface/55 px-6 py-9 sm:px-10">
+        <div className="grid gap-8 md:grid-cols-3">
+          <div className="flex items-start gap-4">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-surface text-forest shadow-sm">
+              <Leaf className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="font-serif text-xl font-semibold text-ink">
+                Calm, Curated Selection
+              </h3>
+              <p className="mt-1.5 text-sm leading-relaxed text-stone-ink">
+                Zero cluttered grids or endless duplicates—only dependable pet
+                essentials and pure human wellness staples.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-start gap-4">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-surface text-bronze shadow-sm">
+              <Sparkles className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="font-serif text-xl font-semibold text-ink">
+                Transparent 3-Tier Picks
+              </h3>
+              <p className="mt-1.5 text-sm leading-relaxed text-stone-ink">
+                Compare Low, Mid, and Premium choices side by side with clear
+                specialties before adding anything to your cart.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-start gap-4">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-surface text-terracotta shadow-sm">
+              <HeartHandshake className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="font-serif text-xl font-semibold text-ink">
+                Care for Both Sides
+              </h3>
+              <p className="mt-1.5 text-sm leading-relaxed text-stone-ink">
+                From balanced kibble and soothing coat washes to handpicked
+                Mamra almonds, cashews, and estate spices.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

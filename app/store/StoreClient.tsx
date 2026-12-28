@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
+  ArrowUpDown,
   Check,
   ChevronDown,
   RotateCcw,
@@ -13,11 +15,23 @@ import {
 } from "lucide-react";
 import {
   DEPARTMENTS,
+  getCategoriesForStoreDepartment,
+  getEffectivePrice,
   type DepartmentId,
   type LifeStage,
   type Product,
   type ProductCategory,
+  type ProductCategoryRecord,
 } from "@/data/products";
+
+type StoreSortOption = "new" | "price-asc" | "price-desc" | "in-stock";
+
+const SORT_OPTIONS: { id: StoreSortOption; label: string }[] = [
+  { id: "new", label: "New Arrivals" },
+  { id: "price-asc", label: "Price: Low to High" },
+  { id: "price-desc", label: "Price: High to Low" },
+  { id: "in-stock", label: "In Stock First" },
+];
 import ProductCard from "@/components/ProductCard";
 import CartPanel from "@/components/CartPanel";
 import { useCart } from "@/context/CartContext";
@@ -31,16 +45,50 @@ const LIFE_STAGE_OPTIONS: { id: LifeStage; label: string }[] = [
 
 export default function StoreClient({
   initialProducts,
+  initialCategories = [],
+  catalogError = null,
 }: {
   initialProducts: Product[];
+  initialCategories?: ProductCategoryRecord[];
+  catalogError?: string | null;
 }) {
-  const { itemCount, total, discountAmount } = useCart();
+  const pathname = usePathname();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const { items, itemCount, total, discountAmount, hydrated } = useCart();
+  const mobileCheckoutHandledRef = useRef(false);
 
-  const [activeDeptId, setActiveDeptId] = useState<DepartmentId>("dogs");
+  const [activeDeptId, setActiveDeptId] = useState<DepartmentId>(() => {
+    const rawDept = searchParams.get("dept");
+    return DEPARTMENTS.some((d) => d.id === rawDept)
+      ? (rawDept as DepartmentId)
+      : "dogs";
+  });
+  const [sortBy, setSortBy] = useState<StoreSortOption>(() => {
+    const rawSort = searchParams.get("sort");
+    return rawSort === "price-asc" ||
+      rawSort === "price-desc" ||
+      rawSort === "in-stock"
+      ? rawSort
+      : "new";
+  });
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategories, setSelectedCategories] = useState<
     ProductCategory[]
-  >([]);
+  >(() => {
+    const rawCat = (searchParams.get("cat") ?? "").trim();
+    if (!rawCat) return [];
+    const rawDept = searchParams.get("dept");
+    const initDept: DepartmentId = DEPARTMENTS.some((d) => d.id === rawDept)
+      ? (rawDept as DepartmentId)
+      : "dogs";
+    const allowed = getCategoriesForStoreDepartment(
+      initialCategories,
+      initialProducts,
+      initDept
+    );
+    return allowed.includes(rawCat) ? [rawCat] : [];
+  });
   const [minPrice, setMinPrice] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
   const [selectedLifeStage, setSelectedLifeStage] = useState<LifeStage>("all");
@@ -54,6 +102,16 @@ export default function StoreClient({
 
   const activeDepartment =
     DEPARTMENTS.find((dept) => dept.id === activeDeptId) ?? DEPARTMENTS[0];
+
+  const activeCategoryOptions = useMemo(
+    () =>
+      getCategoriesForStoreDepartment(
+        initialCategories,
+        initialProducts,
+        activeDeptId
+      ),
+    [initialCategories, initialProducts, activeDeptId]
+  );
 
   useEffect(() => {
     let timerId: ReturnType<typeof setTimeout> | undefined;
@@ -86,6 +144,22 @@ export default function StoreClient({
   }, []);
 
   useEffect(() => {
+    if (!hydrated || mobileCheckoutHandledRef.current) return;
+    if (typeof window === "undefined" || window.innerWidth >= 1024) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("checkout") !== "1") return;
+
+    mobileCheckoutHandledRef.current = true;
+    if (items.length > 0) {
+      queueMicrotask(() => setMobileCartOpen(true));
+    } else {
+      params.delete("checkout");
+      const qs = params.toString();
+      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    }
+  }, [hydrated, items.length, pathname, router]);
+
+  useEffect(() => {
     if (!mobileCartOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setMobileCartOpen(false);
@@ -94,12 +168,27 @@ export default function StoreClient({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [mobileCartOpen]);
 
+  const syncUrlParams = (deptId: DepartmentId, nextSort: StoreSortOption) => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    params.set("dept", deptId);
+    params.set("sort", nextSort);
+    const nextUrl = `${pathname}?${params.toString()}`;
+    window.history.replaceState(null, "", nextUrl);
+  };
+
   const handleDepartmentChange = (deptId: DepartmentId) => {
     setActiveDeptId(deptId);
     setSelectedCategories([]);
     setSelectedLifeStage("all");
     setMinAgeYears("");
     setMaxAgeYears("");
+    syncUrlParams(deptId, sortBy);
+  };
+
+  const handleSortChange = (nextSort: StoreSortOption) => {
+    setSortBy(nextSort);
+    syncUrlParams(activeDeptId, nextSort);
   };
 
   const toggleCategory = (category: ProductCategory) => {
@@ -142,7 +231,7 @@ export default function StoreClient({
     const minAge = minAgeYears === "" ? null : Number(minAgeYears);
     const maxAge = maxAgeYears === "" ? null : Number(maxAgeYears);
 
-    return initialProducts.filter((product) => {
+    const matching = initialProducts.filter((product) => {
       if (product.department !== activeDeptId) return false;
 
       if (
@@ -161,11 +250,16 @@ export default function StoreClient({
         return false;
       }
 
-      if (minP !== null && !Number.isNaN(minP) && product.price < minP) {
+      const effectivePrice = getEffectivePrice(
+        product.price,
+        product.discountPercent
+      );
+
+      if (minP !== null && !Number.isNaN(minP) && effectivePrice < minP) {
         return false;
       }
 
-      if (maxP !== null && !Number.isNaN(maxP) && product.price > maxP) {
+      if (maxP !== null && !Number.isNaN(maxP) && effectivePrice > maxP) {
         return false;
       }
 
@@ -189,6 +283,36 @@ export default function StoreClient({
 
       return true;
     });
+
+    const sorted = [...matching];
+    if (sortBy === "price-asc") {
+      sorted.sort(
+        (a, b) =>
+          getEffectivePrice(a.price, a.discountPercent) -
+          getEffectivePrice(b.price, b.discountPercent)
+      );
+    } else if (sortBy === "price-desc") {
+      sorted.sort(
+        (a, b) =>
+          getEffectivePrice(b.price, b.discountPercent) -
+          getEffectivePrice(a.price, a.discountPercent)
+      );
+    } else if (sortBy === "in-stock") {
+      sorted.sort((a, b) => {
+        const aInStock =
+          a.inStock !== false && (a.stockQuantity ?? 10) > 0 ? 1 : 0;
+        const bInStock =
+          b.inStock !== false && (b.stockQuantity ?? 10) > 0 ? 1 : 0;
+        if (aInStock !== bInStock) return bInStock - aInStock;
+        return (b.createdAt ?? "").localeCompare(a.createdAt ?? "");
+      });
+    } else {
+      sorted.sort((a, b) =>
+        (b.createdAt ?? "").localeCompare(a.createdAt ?? "")
+      );
+    }
+
+    return sorted;
   }, [
     initialProducts,
     activeDeptId,
@@ -200,6 +324,7 @@ export default function StoreClient({
     selectedLifeStage,
     minAgeYears,
     maxAgeYears,
+    sortBy,
   ]);
 
   return (
@@ -312,7 +437,7 @@ export default function StoreClient({
               aria-label="Category filters"
               className="flex flex-1 flex-wrap items-center gap-2"
             >
-              {activeDepartment.categories.map((category) => {
+              {activeCategoryOptions.map((category) => {
                 const checked = selectedCategories.includes(category);
                 return (
                   <button
@@ -333,13 +458,35 @@ export default function StoreClient({
               })}
             </div>
 
-            {/* Desktop More Filters Toggle & Reset */}
-            <div className="hidden shrink-0 items-center gap-2 lg:flex">
+            {/* Sort Dropdown + Desktop More Filters Toggle & Reset */}
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <div className="relative flex-1 sm:flex-none">
+                <label htmlFor="store-sort" className="sr-only">
+                  Sort products
+                </label>
+                <ArrowUpDown className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-bronze" />
+                <select
+                  id="store-sort"
+                  value={sortBy}
+                  onChange={(e) =>
+                    handleSortChange(e.target.value as StoreSortOption)
+                  }
+                  className="w-full appearance-none rounded-full border border-warm-border bg-canvas py-2 pl-8 pr-8 text-xs font-semibold text-ink focus:border-forest focus:outline-none sm:w-auto"
+                >
+                  {SORT_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-stone-ink" />
+              </div>
+
               <button
                 type="button"
                 onClick={() => setShowMoreFilters((prev) => !prev)}
                 aria-expanded={showMoreFilters}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition ${
+                className={`hidden items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition lg:inline-flex ${
                   showMoreFilters || moreFiltersCount > 0
                     ? "border-forest/35 bg-forest/10 text-forest"
                     : "border-warm-border bg-canvas text-ink hover:border-bronze/40"
@@ -363,7 +510,7 @@ export default function StoreClient({
                 <button
                   type="button"
                   onClick={clearAllFilters}
-                  className="inline-flex items-center gap-1 rounded-full px-3 py-2 text-xs font-semibold text-terracotta transition hover:bg-muted-surface"
+                  className="hidden items-center gap-1 rounded-full px-3 py-2 text-xs font-semibold text-terracotta transition hover:bg-muted-surface lg:inline-flex"
                 >
                   <RotateCcw className="h-3 w-3" />
                   Reset
@@ -481,7 +628,24 @@ export default function StoreClient({
             </span>
           </div>
 
-          {filteredProducts.length === 0 ? (
+          {catalogError ? (
+            <div className="rounded-4xl border border-terracotta/35 bg-surface px-6 py-16 text-center shadow-sm">
+              <p className="font-serif text-2xl font-semibold text-ink">
+                Temporarily unable to load catalog
+              </p>
+              <p className="mx-auto mt-2 max-w-md text-sm text-stone-ink">
+                {catalogError}
+              </p>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="mt-5 inline-flex items-center gap-2 rounded-full bg-forest px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-forest-dark"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Refresh Store
+              </button>
+            </div>
+          ) : filteredProducts.length === 0 ? (
             <div className="rounded-4xl border border-warm-border bg-surface px-6 py-16 text-center shadow-sm">
               <p className="font-serif text-2xl font-semibold text-ink">
                 No matches for those filters
@@ -561,20 +725,10 @@ export default function StoreClient({
 
       {/* Mobile & Tablet Cart Drawer / Modal (< lg) */}
       {mobileCartOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#1F1B16]/50 backdrop-blur-sm sm:items-center sm:p-4 lg:hidden"
-          onClick={() => setMobileCartOpen(false)}
-        >
-          <div
-            className="w-full max-w-lg"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <CartPanel
-              variant="drawer"
-              onClose={() => setMobileCartOpen(false)}
-            />
-          </div>
-        </div>
+        <CartPanel
+          variant="drawer"
+          onClose={() => setMobileCartOpen(false)}
+        />
       )}
     </div>
   );

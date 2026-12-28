@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Image from "next/image";
-import { ChevronLeft, ChevronRight, Leaf } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 
 interface SlideItem {
   id: string;
@@ -67,7 +67,6 @@ function AmbientSlideArt({ variant }: { variant: SlideItem["artVariant"] }) {
       leafA: "#3E5D4B",
       leafB: "#55745F",
       glow: "#C47D4E",
-      caption: "Ambient Dog & Greenery Placeholder",
     },
     "cat-botanical": {
       skyTop: "#364538",
@@ -75,7 +74,6 @@ function AmbientSlideArt({ variant }: { variant: SlideItem["artVariant"] }) {
       leafA: "#4B644F",
       leafB: "#687E67",
       glow: "#D4A373",
-      caption: "Ambient Cat & Botanical Placeholder",
     },
     "future-meadow": {
       skyTop: "#33423B",
@@ -83,7 +81,6 @@ function AmbientSlideArt({ variant }: { variant: SlideItem["artVariant"] }) {
       leafA: "#436053",
       leafB: "#5C7C6D",
       glow: "#C89566",
-      caption: "Ambient Companion Meadow Placeholder",
     },
     "wellness-grove": {
       skyTop: "#3B3C30",
@@ -91,7 +88,6 @@ function AmbientSlideArt({ variant }: { variant: SlideItem["artVariant"] }) {
       leafA: "#525D47",
       leafB: "#6E775D",
       glow: "#C47D4E",
-      caption: "Ambient Pet & Wellness Placeholder",
     },
   }[variant];
 
@@ -180,12 +176,6 @@ function AmbientSlideArt({ variant }: { variant: SlideItem["artVariant"] }) {
         <circle cx="520" cy="125" r="3" fill="#FAF6EE" opacity="0.35" />
         <circle cx="475" cy="195" r="5" fill="#E6B88A" opacity="0.3" />
       </svg>
-
-      {/* Subtle corner badge showing placeholder status */}
-      <span className="absolute left-3.5 top-3.5 inline-flex items-center gap-1.5 rounded-full bg-black/30 px-3 py-1 text-[11px] font-medium text-[#EAE2D6]/90 backdrop-blur-sm sm:left-4 sm:top-4">
-        <Leaf className="h-3 w-3 shrink-0 text-terracotta" />
-        {palettes.caption}
-      </span>
     </div>
   );
 }

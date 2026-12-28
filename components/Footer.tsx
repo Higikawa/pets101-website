@@ -94,6 +94,31 @@ export default function Footer() {
                   Guided Product Recommendation
                 </Link>
               </li>
+              <li>
+                <Link href="/privacy-policy" className="transition hover:text-white">
+                  Privacy Policy
+                </Link>
+              </li>
+              <li>
+                <Link href="/terms" className="transition hover:text-white">
+                  Terms &amp; Conditions
+                </Link>
+              </li>
+              <li>
+                <Link href="/refund-policy" className="transition hover:text-white">
+                  Cancellation &amp; Refund Policy
+                </Link>
+              </li>
+              <li>
+                <Link href="/shipping-policy" className="transition hover:text-white">
+                  Shipping Policy
+                </Link>
+              </li>
+              <li>
+                <Link href="/contact" className="transition hover:text-white">
+                  Contact Us
+                </Link>
+              </li>
             </ul>
           </div>
 

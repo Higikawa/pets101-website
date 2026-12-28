@@ -1,16 +1,138 @@
 export type DepartmentId = "dogs" | "cats" | "birds-small" | "human-wellness";
 
-export type ProductCategory =
-  | "Food"
-  | "Treats"
-  | "Accessories"
-  | "Grooming & Care"
-  | "Dry Fruits & Nuts"
-  | "Spices & Wellness";
+export type ProductCategory = string;
+
+export type CategoryDepartmentScope = "pets" | "humans" | "both";
+
+export interface ProductCategoryRecord {
+  id: string;
+  name: string;
+  slug: string;
+  department: CategoryDepartmentScope;
+  display_order: number;
+  created_at?: string;
+  productCount?: number;
+}
+
+export function buildCategorySlug(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
+}
+
+export function getCategoriesForStoreDepartment(
+  categories: ProductCategoryRecord[],
+  products: Product[],
+  deptId: DepartmentId
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  const targetScope: CategoryDepartmentScope =
+    deptId === "human-wellness" ? "humans" : "pets";
+
+  for (const cat of categories) {
+    const clean = (cat.name ?? "").trim();
+    if (!clean) continue;
+    if (cat.department !== "both" && cat.department !== targetScope) continue;
+    if (!seen.has(clean)) {
+      seen.add(clean);
+      result.push(clean);
+    }
+  }
+
+  for (const product of products) {
+    if (product.department !== deptId) continue;
+    const clean = (product.category ?? "").trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    result.push(clean);
+  }
+
+  if (result.length === 0) {
+    const fallbackDept = DEPARTMENTS.find((d) => d.id === deptId);
+    return fallbackDept ? [...fallbackDept.categories] : [];
+  }
+
+  return result;
+}
 
 export type LifeStage = "all" | "puppy-kitten" | "adult" | "senior";
 
 export type BudgetTier = "low" | "mid" | "premium";
+
+export interface ProductColorOption {
+  name: string;
+  hex: string;
+  images?: string[];
+}
+
+export interface ProductReview {
+  id: string;
+  product_id: string;
+  user_id: string;
+  reviewer_name: string;
+  rating: number;
+  comment: string;
+  verified_purchase: boolean;
+  created_at: string;
+  updated_at?: string;
+}
+
+export function normalizeImageList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue;
+    const trimmed = entry.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+export function normalizeColorOptions(raw: unknown): ProductColorOption[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (item): item is { name?: unknown; hex?: unknown; images?: unknown } =>
+        Boolean(item) && typeof item === "object"
+    )
+    .map((item) => {
+      const images = normalizeImageList(item.images);
+      const base: ProductColorOption = {
+        name: typeof item.name === "string" ? item.name.trim() : "",
+        hex: typeof item.hex === "string" ? item.hex.trim() : "#2F4A3C",
+      };
+      if (images.length > 0) {
+        base.images = images;
+      }
+      return base;
+    })
+    .filter(
+      (item) => item.name.length > 0 && /^#[0-9a-fA-F]{3,8}$/.test(item.hex)
+    );
+}
+
+export function mergeUniqueImages(...lists: (string[] | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      if (typeof raw !== "string") continue;
+      const trimmed = raw.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      merged.push(trimmed);
+    }
+  }
+  return merged;
+}
 
 export interface Product {
   id: string;
@@ -18,15 +140,36 @@ export interface Product {
   department: DepartmentId;
   category: ProductCategory;
   price: number;
+  discountPercent?: number;
   unit: string;
   shortDescription: string;
   specialty: string;
+  ingredients?: string;
+  feedingGuide?: string;
+  shelfLife?: string;
+  galleryImages?: string[];
+  colorOptions?: ProductColorOption[];
   minAgeYears: number;
   maxAgeYears: number;
   lifeStage: LifeStage;
   budgetTier: BudgetTier;
   tag?: string;
   image: string;
+  inStock?: boolean;
+  stockQuantity?: number;
+  averageRating?: number;
+  reviewCount?: number;
+  createdAt?: string;
+}
+
+export function getEffectivePrice(
+  price: number,
+  discountPercent?: number
+): number {
+  const basePrice = Math.max(0, Number(price) || 0);
+  const pct = Math.max(0, Math.min(90, Number(discountPercent) || 0));
+  if (pct <= 0) return Math.round(basePrice);
+  return Math.round(basePrice * (1 - pct / 100));
 }
 
 export interface DepartmentMeta {

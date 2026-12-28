@@ -1,10 +1,18 @@
 import { Suspense } from "react";
-import { getLiveProducts } from "@/lib/products";
+import { connection } from "next/server";
+import { getLiveProductsResult } from "@/lib/products";
 import StoreClient from "./StoreClient";
 
 async function StoreDataLoader() {
-  const products = await getLiveProducts();
-  return <StoreClient initialProducts={products} />;
+  await connection();
+  const { products, categories, error } = await getLiveProductsResult();
+  return (
+    <StoreClient
+      initialProducts={products}
+      initialCategories={categories}
+      catalogError={error}
+    />
+  );
 }
 
 export default function StorePage() {

@@ -15,12 +15,14 @@ function getSingleParam(
 
 function buildNormalizedStoreUrl(params: {
   department?: string;
+  category?: string;
   subcategory?: string;
   q?: string;
   page?: number;
 }): string {
   const qs = new URLSearchParams();
   if (params.department) qs.set("department", params.department);
+  if (params.category) qs.set("category", params.category);
   if (params.subcategory) qs.set("subcategory", params.subcategory);
   if (params.q) qs.set("q", params.q);
   if (params.page && params.page > 1) qs.set("page", String(params.page));
@@ -38,8 +40,10 @@ async function StoreDataLoader({
 
   const departmentSlug =
     getSingleParam(resolved, "department") || getSingleParam(resolved, "dept");
+  const categorySlug =
+    getSingleParam(resolved, "category") || getSingleParam(resolved, "cat");
   const subcategorySlug =
-    getSingleParam(resolved, "subcategory") || getSingleParam(resolved, "cat");
+    getSingleParam(resolved, "subcategory") || getSingleParam(resolved, "sub");
   const searchQuery = getSingleParam(resolved, "q").trim();
   const rawPage = getSingleParam(resolved, "page");
 
@@ -51,6 +55,7 @@ async function StoreDataLoader({
 
   const catalog = await getPaginatedStoreCatalog({
     departmentSlug,
+    categorySlug,
     subcategorySlug,
     searchQuery,
     page: requestedPage,
@@ -60,6 +65,7 @@ async function StoreDataLoader({
     redirect(
       buildNormalizedStoreUrl({
         department: catalog.selectedDepartmentSlug,
+        category: catalog.selectedCategorySlug,
         subcategory: catalog.selectedSubcategorySlug,
         q: searchQuery,
         page: catalog.clampedPage,
@@ -72,13 +78,16 @@ async function StoreDataLoader({
       initialProducts={catalog.products}
       departments={catalog.departments}
       categories={catalog.categories}
+      subcategories={catalog.subcategories}
       totalCount={catalog.totalCount}
       currentPage={catalog.currentPage}
       totalPages={catalog.totalPages}
       pageSize={catalog.pageSize}
       selectedDepartmentSlug={catalog.selectedDepartmentSlug}
+      selectedCategorySlug={catalog.selectedCategorySlug}
       selectedSubcategorySlug={catalog.selectedSubcategorySlug}
       selectedDepartmentName={catalog.selectedDepartmentName}
+      selectedCategoryName={catalog.selectedCategoryName}
       selectedSubcategoryName={catalog.selectedSubcategoryName}
       searchQuery={searchQuery}
       catalogError={catalog.error}

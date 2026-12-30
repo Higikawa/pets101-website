@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import {
   ADMIN_2FA_COOKIE_NAME,
+  getVerifiedAdminSessionId,
   verifyAdmin2faCookie,
 } from "@/lib/admin-2fa";
 import {
@@ -56,11 +57,13 @@ export async function GET(
     const order = orderRes.data as ReceiptOrderRecord;
     const isAdmin = Boolean(adminRes.data);
     const cookieStore = await cookies();
+    const sessionId = await getVerifiedAdminSessionId(supabase);
     const isVerifiedAdmin =
       isAdmin &&
       verifyAdmin2faCookie(
         cookieStore.get(ADMIN_2FA_COOKIE_NAME)?.value,
-        user.id
+        user.id,
+        sessionId
       );
 
     if (order.user_id !== user.id && !isVerifiedAdmin) {

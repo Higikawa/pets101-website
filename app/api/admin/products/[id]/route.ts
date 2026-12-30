@@ -2,6 +2,7 @@ import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 import {
   cleanOptionalText,
+  isSafeImageUrl,
   mergeUniqueImages,
   normalizeColorOptions,
   normalizeImageList,
@@ -13,6 +14,8 @@ import {
   findCategoryByNameAndDepartment,
   findDepartmentById,
   findDepartmentBySlug,
+  findSubcategoryById,
+  findSubcategoryByNameAndCategory,
 } from "@/lib/admin-categories";
 import {
   ADMIN_PRODUCT_SELECT_COLS,
@@ -101,7 +104,14 @@ export async function PATCH(
 
     for (const key of OPTIONAL_PRODUCT_TEXT_FIELDS) {
       if (key in body) {
-        updateFields[key] = cleanOptionalText(body[key]);
+        const cleanedVal = cleanOptionalText(body[key]);
+        if (key === "image_url" && cleanedVal && !isSafeImageUrl(cleanedVal)) {
+          return NextResponse.json(
+            { error: "Image URL must start with https://, http://, or /." },
+            { status: 400 }
+          );
+        }
+        updateFields[key] = cleanedVal;
       }
     }
 
@@ -140,12 +150,16 @@ export async function PATCH(
       "department_id" in body ||
       "department" in body ||
       "category_id" in body ||
-      "category" in body;
+      "category" in body ||
+      "subcategory_id" in body ||
+      "subcategory" in body;
 
     if (hasTaxonomyChange) {
       const { data: currentProd } = await adminSupabase
         .from("products")
-        .select("department_id, department, category_id, category")
+        .select(
+          "department_id, department, category_id, category, subcategory_id, subcategory"
+        )
         .eq("id", productId)
         .maybeSingle();
 
@@ -206,7 +220,7 @@ export async function PATCH(
         return NextResponse.json(
           {
             error:
-              "Selected subcategory does not belong to the chosen department.",
+              "Selected category does not belong to the chosen department.",
           },
           { status: 400 }
         );
@@ -216,6 +230,44 @@ export async function PATCH(
       updateFields.department = resolvedDept.slug;
       updateFields.category_id = matchedCat.id;
       updateFields.category = matchedCat.name;
+
+      const subcatExplicitlySent =
+        "subcategory_id" in body || "subcategory" in body;
+      if (subcatExplicitlySent) {
+        const subIdInput =
+          typeof body.subcategory_id === "string"
+            ? body.subcategory_id.trim()
+            : "";
+        const subNameInput =
+          typeof body.subcategory === "string" ? body.subcategory.trim() : "";
+        if (!subIdInput && !subNameInput) {
+          updateFields.subcategory_id = null;
+          updateFields.subcategory = null;
+        } else {
+          const matchedSubcat = subIdInput
+            ? await findSubcategoryById(adminSupabase, subIdInput)
+            : await findSubcategoryByNameAndCategory(
+                adminSupabase,
+                subNameInput,
+                matchedCat.id
+              );
+          if (!matchedSubcat || matchedSubcat.category_id !== matchedCat.id) {
+            return NextResponse.json(
+              {
+                error:
+                  "Selected subcategory does not belong to the chosen category.",
+              },
+              { status: 400 }
+            );
+          }
+          updateFields.subcategory_id = matchedSubcat.id;
+          updateFields.subcategory = matchedSubcat.name;
+        }
+      } else if (currentProd.category_id !== matchedCat.id) {
+        // Clear stale subcategory when moving to a different category.
+        updateFields.subcategory_id = null;
+        updateFields.subcategory = null;
+      }
     }
 
     if ("price" in body) {

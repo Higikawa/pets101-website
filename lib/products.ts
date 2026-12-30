@@ -15,13 +15,15 @@ import {
   type ProductCategory,
   type ProductCategoryRecord,
   type ProductColorOption,
+  type ProductSubcategoryRecord,
 } from "@/data/products";
 
 export const STORE_PAGE_SIZE = 25;
 
 export function buildStoreProductSelectCols(
   includeTaxonomy: boolean,
-  includeAgeUnits: boolean
+  includeAgeUnits: boolean,
+  includeSubcategories = false
 ): string {
   const cols = [
     "id",
@@ -29,6 +31,7 @@ export function buildStoreProductSelectCols(
     "department",
     "category",
     ...(includeTaxonomy ? ["department_id", "category_id"] : []),
+    ...(includeSubcategories ? ["subcategory", "subcategory_id"] : []),
     "price",
     "discount_percent",
     "unit",
@@ -61,8 +64,10 @@ export interface DbProductRow {
   name: string;
   department: DepartmentId;
   category: ProductCategory;
+  subcategory?: string | null;
   department_id?: string | null;
   category_id?: string | null;
+  subcategory_id?: string | null;
   price: number;
   discount_percent?: number | null;
   unit: string;
@@ -208,8 +213,10 @@ export function mapDbRowToProduct(
     name: row.name,
     department: row.department,
     category: row.category,
+    subcategory: cleanOptionalText(row.subcategory),
     departmentId: cleanOptionalText(row.department_id) ?? undefined,
     categoryId: cleanOptionalText(row.category_id) ?? undefined,
+    subcategoryId: cleanOptionalText(row.subcategory_id) ?? undefined,
     price: Number(row.price),
     discountPercent: Math.max(
       0,
@@ -279,44 +286,54 @@ function normalizeRawCategoryRows(
 async function loadActiveTaxonomy(supabase: Awaited<ReturnType<typeof createClient>>): Promise<{
   departments: DepartmentRecord[];
   categories: ProductCategoryRecord[];
+  subcategories: ProductSubcategoryRecord[];
   schemaReady: boolean;
+  subcategorySchemaReady: boolean;
 }> {
-  const deptRes = await supabase
-    .from("departments")
-    .select("id, name, slug, sort_order, is_active, created_at")
-    .eq("is_active", true)
-    .order("sort_order", { ascending: true })
-    .order("name", { ascending: true });
+  // Fetch all 3 taxonomy tiers in parallel to avoid sequential round-trips.
+  const [deptRes, catFullRes, subcatRes] = await Promise.all([
+    supabase
+      .from("departments")
+      .select("id, name, slug, sort_order, is_active, created_at")
+      .eq("is_active", true)
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true }),
+    supabase
+      .from("product_categories")
+      .select(
+        "id, department_id, name, slug, department, display_order, sort_order, is_active, created_at"
+      )
+      .eq("is_active", true)
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true }),
+    supabase
+      .from("product_subcategories")
+      .select("id, category_id, name, slug, sort_order, is_active, created_at")
+      .eq("is_active", true)
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true }),
+  ]);
 
   const schemaReady = !deptRes.error;
   const departments: DepartmentRecord[] = schemaReady
     ? ((deptRes.data ?? []) as DepartmentRecord[])
     : buildFallbackDepartments();
 
-  const catCols: string = schemaReady
-    ? "id, department_id, name, slug, department, display_order, sort_order, is_active, created_at"
-    : "id, name, slug, department, display_order, created_at";
-
-  let catQuery = supabase.from("product_categories").select(catCols);
-  if (schemaReady) {
-    catQuery = catQuery
-      .eq("is_active", true)
-      .order("sort_order", { ascending: true })
-      .order("name", { ascending: true });
-  } else {
-    catQuery = catQuery
+  let catData = catFullRes.data;
+  if (!schemaReady || (catFullRes.error && isMissingSchemaError(catFullRes.error.message))) {
+    const legacyCatRes = await supabase
+      .from("product_categories")
+      .select("id, name, slug, department, display_order, created_at")
       .order("display_order", { ascending: true })
       .order("name", { ascending: true });
+    catData = legacyCatRes.data as typeof catData;
   }
 
-  const catRes = await catQuery;
-  const rawCats = Array.isArray(catRes.data)
-    ? normalizeRawCategoryRows(
-        catRes.data as unknown as Record<string, unknown>[]
-      )
+  const rawCats = Array.isArray(catData)
+    ? normalizeRawCategoryRows(catData as unknown as Record<string, unknown>[])
     : [];
 
-  // In pre-migration fallback mode, synthesize per-department subcategories cleanly
+  // In pre-migration fallback mode, synthesize per-department categories cleanly
   if (!schemaReady) {
     const synthesized: ProductCategoryRecord[] = [];
     for (const dept of departments) {
@@ -331,15 +348,48 @@ async function loadActiveTaxonomy(supabase: Awaited<ReturnType<typeof createClie
         });
       }
     }
-    return { departments, categories: synthesized, schemaReady: false };
+    return {
+      departments,
+      categories: synthesized,
+      subcategories: [],
+      schemaReady: false,
+      subcategorySchemaReady: false,
+    };
   }
 
   const activeDeptIds = new Set(departments.map((d) => d.id));
   const filteredCats = rawCats.filter(
     (c) => c.department_id && activeDeptIds.has(c.department_id)
   );
+  const activeCatIds = new Set(filteredCats.map((c) => c.id));
+  const subcategorySchemaReady = !subcatRes.error;
+  const filteredSubcats: ProductSubcategoryRecord[] =
+    subcategorySchemaReady && Array.isArray(subcatRes.data)
+      ? (subcatRes.data as unknown as Record<string, unknown>[])
+          .map((row) => ({
+            id: String(row.id ?? ""),
+            category_id: String(row.category_id ?? ""),
+            name: String(row.name ?? "").trim(),
+            slug:
+              typeof row.slug === "string" && row.slug.trim()
+                ? row.slug.trim()
+                : buildCategorySlug(String(row.name ?? "")),
+            sort_order: Number(row.sort_order ?? 0) || 0,
+            is_active:
+              row.is_active === undefined ? true : Boolean(row.is_active),
+            created_at:
+              typeof row.created_at === "string" ? row.created_at : undefined,
+          }))
+          .filter((s) => s.category_id && activeCatIds.has(s.category_id))
+      : [];
 
-  return { departments, categories: filteredCats, schemaReady: true };
+  return {
+    departments,
+    categories: filteredCats,
+    subcategories: filteredSubcats,
+    schemaReady: true,
+    subcategorySchemaReady,
+  };
 }
 
 async function computeReviewStatsForIds(
@@ -382,6 +432,7 @@ async function computeReviewStatsForIds(
 
 export interface PaginatedStoreCatalogParams {
   departmentSlug?: string;
+  categorySlug?: string;
   subcategorySlug?: string;
   searchQuery?: string;
   page?: number;
@@ -391,13 +442,16 @@ export interface PaginatedStoreCatalogResult {
   products: Product[];
   departments: DepartmentRecord[];
   categories: ProductCategoryRecord[];
+  subcategories: ProductSubcategoryRecord[];
   totalCount: number;
   currentPage: number;
   totalPages: number;
   pageSize: number;
   selectedDepartmentSlug: string;
+  selectedCategorySlug: string;
   selectedSubcategorySlug: string;
   selectedDepartmentName: string | null;
+  selectedCategoryName: string | null;
   selectedSubcategoryName: string | null;
   outOfRange: boolean;
   clampedPage: number;
@@ -413,11 +467,17 @@ export async function getPaginatedStoreCatalog(
 
   try {
     const supabase = await createClient();
-    const { departments, categories, schemaReady } =
-      await loadActiveTaxonomy(supabase);
+    const {
+      departments,
+      categories,
+      subcategories,
+      schemaReady,
+      subcategorySchemaReady,
+    } = await loadActiveTaxonomy(supabase);
 
     const rawDept = (params.departmentSlug ?? "").trim().toLowerCase();
-    const rawSub = (params.subcategorySlug ?? "").trim().toLowerCase();
+    let rawCat = (params.categorySlug ?? "").trim().toLowerCase();
+    let rawSub = (params.subcategorySlug ?? "").trim().toLowerCase();
     const rawSearch = (params.searchQuery ?? "").trim();
 
     const selectedDept = rawDept
@@ -429,26 +489,70 @@ export async function getPaginatedStoreCatalog(
         ) ?? null
       : null;
 
-    let matchingSubcategories: ProductCategoryRecord[] = [];
-    if (rawSub) {
-      const pool = selectedDept
+    // Backward-compatibility: legacy URLs passed ?subcategory=<categorySlug> without ?category.
+    if (!rawCat && rawSub) {
+      const catPool = selectedDept
         ? categories.filter((c) => c.department_id === selectedDept.id)
         : categories;
-      matchingSubcategories = pool.filter(
+      const matchesLegacyCategory = catPool.some(
         (c) =>
           c.slug.toLowerCase() === rawSub ||
           c.name.toLowerCase() === rawSub ||
           c.id.toLowerCase() === rawSub
+      );
+      if (matchesLegacyCategory) {
+        rawCat = rawSub;
+        rawSub = "";
+      }
+    }
+
+    let matchingCategories: ProductCategoryRecord[] = [];
+    if (rawCat) {
+      const pool = selectedDept
+        ? categories.filter((c) => c.department_id === selectedDept.id)
+        : categories;
+      matchingCategories = pool.filter(
+        (c) =>
+          c.slug.toLowerCase() === rawCat ||
+          c.name.toLowerCase() === rawCat ||
+          c.id.toLowerCase() === rawCat
+      );
+    }
+
+    let matchingSubcategories: ProductSubcategoryRecord[] = [];
+    if (rawSub) {
+      const allowedCatIds =
+        matchingCategories.length > 0
+          ? new Set(matchingCategories.map((c) => c.id))
+          : selectedDept
+            ? new Set(
+                categories
+                  .filter((c) => c.department_id === selectedDept.id)
+                  .map((c) => c.id)
+              )
+            : null;
+      const subPool = allowedCatIds
+        ? subcategories.filter((s) => allowedCatIds.has(s.category_id))
+        : subcategories;
+      matchingSubcategories = subPool.filter(
+        (s) =>
+          s.slug.toLowerCase() === rawSub ||
+          s.name.toLowerCase() === rawSub ||
+          s.id.toLowerCase() === rawSub
       );
     }
 
     const from = (safeRequestedPage - 1) * STORE_PAGE_SIZE;
     const to = from + STORE_PAGE_SIZE - 1;
 
-    const runCatalogQuery = (includeAgeUnits: boolean) => {
+    const runCatalogQuery = (
+      includeAgeUnits: boolean,
+      includeSubcats: boolean
+    ) => {
       const cols: string = buildStoreProductSelectCols(
         schemaReady,
-        includeAgeUnits
+        includeAgeUnits,
+        includeSubcats
       );
 
       let query = supabase
@@ -466,9 +570,9 @@ export async function getPaginatedStoreCatalog(
         }
       }
 
-      if (rawSub && matchingSubcategories.length > 0) {
+      if (rawCat && matchingCategories.length > 0) {
         if (schemaReady) {
-          const catIds = matchingSubcategories.map((c) => c.id);
+          const catIds = matchingCategories.map((c) => c.id);
           if (catIds.length === 1) {
             query = query.eq("category_id", catIds[0]);
           } else {
@@ -476,7 +580,7 @@ export async function getPaginatedStoreCatalog(
           }
         } else {
           const catNames = Array.from(
-            new Set(matchingSubcategories.map((c) => c.name))
+            new Set(matchingCategories.map((c) => c.name))
           );
           if (catNames.length === 1) {
             query = query.eq("category", catNames[0]);
@@ -486,29 +590,64 @@ export async function getPaginatedStoreCatalog(
         }
       }
 
+      if (rawSub && matchingSubcategories.length > 0 && includeSubcats) {
+        const subIds = matchingSubcategories.map((s) => s.id);
+        if (subIds.length === 1) {
+          query = query.eq("subcategory_id", subIds[0]);
+        } else {
+          query = query.in("subcategory_id", subIds);
+        }
+      }
+
       if (rawSearch) {
         const escapedPattern = escapePostgrestLikeValue(rawSearch);
-        query = query.or(
-          `name.ilike.${escapedPattern},short_description.ilike.${escapedPattern},specialty.ilike.${escapedPattern},category.ilike.${escapedPattern}`
-        );
+        const searchFields = includeSubcats
+          ? `name.ilike.${escapedPattern},short_description.ilike.${escapedPattern},specialty.ilike.${escapedPattern},category.ilike.${escapedPattern},subcategory.ilike.${escapedPattern}`
+          : `name.ilike.${escapedPattern},short_description.ilike.${escapedPattern},specialty.ilike.${escapedPattern},category.ilike.${escapedPattern}`;
+        query = query.or(searchFields);
       }
 
       return query;
     };
 
+    const emptyBase = {
+      departments,
+      categories,
+      subcategories,
+      pageSize: STORE_PAGE_SIZE,
+    };
+
     if (rawDept && !selectedDept) {
-      // Unknown or inactive department slug -> return empty cleanly
       return {
+        ...emptyBase,
         products: [],
-        departments,
-        categories,
         totalCount: 0,
         currentPage: 1,
         totalPages: 1,
-        pageSize: STORE_PAGE_SIZE,
         selectedDepartmentSlug: "",
+        selectedCategorySlug: "",
         selectedSubcategorySlug: "",
         selectedDepartmentName: null,
+        selectedCategoryName: null,
+        selectedSubcategoryName: null,
+        outOfRange: safeRequestedPage > 1,
+        clampedPage: 1,
+        error: null,
+      };
+    }
+
+    if (rawCat && matchingCategories.length === 0) {
+      return {
+        ...emptyBase,
+        products: [],
+        totalCount: 0,
+        currentPage: 1,
+        totalPages: 1,
+        selectedDepartmentSlug: selectedDept?.slug ?? "",
+        selectedCategorySlug: "",
+        selectedSubcategorySlug: "",
+        selectedDepartmentName: selectedDept?.name ?? null,
+        selectedCategoryName: null,
         selectedSubcategoryName: null,
         outOfRange: safeRequestedPage > 1,
         clampedPage: 1,
@@ -517,18 +656,17 @@ export async function getPaginatedStoreCatalog(
     }
 
     if (rawSub && matchingSubcategories.length === 0) {
-      // Subcategory doesn't exist inside chosen department -> 0 results
       return {
+        ...emptyBase,
         products: [],
-        departments,
-        categories,
         totalCount: 0,
         currentPage: 1,
         totalPages: 1,
-        pageSize: STORE_PAGE_SIZE,
         selectedDepartmentSlug: selectedDept?.slug ?? "",
+        selectedCategorySlug: matchingCategories[0]?.slug ?? "",
         selectedSubcategorySlug: "",
         selectedDepartmentName: selectedDept?.name ?? null,
+        selectedCategoryName: matchingCategories[0]?.name ?? null,
         selectedSubcategoryName: null,
         outOfRange: safeRequestedPage > 1,
         clampedPage: 1,
@@ -536,28 +674,100 @@ export async function getPaginatedStoreCatalog(
       };
     }
 
-    let { data, count, error } = await runCatalogQuery(true);
+    let { data, count, error } = await runCatalogQuery(
+      true,
+      subcategorySchemaReady
+    );
     if (error && isMissingSchemaError(error.message)) {
-      const retry = await runCatalogQuery(false);
+      const retry = await runCatalogQuery(false, false);
       data = retry.data;
       count = retry.count;
       error = retry.error;
     }
 
+    const selectedCategoryObj = matchingCategories[0] ?? null;
+    const selectedSubcategoryObj = matchingSubcategories[0] ?? null;
+
+    const isRangeOutOfBounds =
+      error &&
+      (error.code === "PGRST103" ||
+        (error.message ?? "").toLowerCase().includes("range not satisfiable"));
+
+    if (isRangeOutOfBounds) {
+      let countQuery = supabase
+        .from("products")
+        .select("id", { count: "exact", head: true });
+      if (selectedDept) {
+        countQuery = schemaReady
+          ? countQuery.eq("department_id", selectedDept.id)
+          : countQuery.eq("department", selectedDept.slug);
+      }
+      if (rawCat && matchingCategories.length > 0) {
+        if (schemaReady) {
+          const catIds = matchingCategories.map((c) => c.id);
+          countQuery =
+            catIds.length === 1
+              ? countQuery.eq("category_id", catIds[0])
+              : countQuery.in("category_id", catIds);
+        } else {
+          const catNames = Array.from(
+            new Set(matchingCategories.map((c) => c.name))
+          );
+          countQuery =
+            catNames.length === 1
+              ? countQuery.eq("category", catNames[0])
+              : countQuery.in("category", catNames);
+        }
+      }
+      if (rawSub && matchingSubcategories.length > 0 && subcategorySchemaReady) {
+        const subIds = matchingSubcategories.map((s) => s.id);
+        countQuery =
+          subIds.length === 1
+            ? countQuery.eq("subcategory_id", subIds[0])
+            : countQuery.in("subcategory_id", subIds);
+      }
+      if (rawSearch) {
+        const escapedPattern = escapePostgrestLikeValue(rawSearch);
+        const searchFields = subcategorySchemaReady
+          ? `name.ilike.${escapedPattern},short_description.ilike.${escapedPattern},specialty.ilike.${escapedPattern},category.ilike.${escapedPattern},subcategory.ilike.${escapedPattern}`
+          : `name.ilike.${escapedPattern},short_description.ilike.${escapedPattern},specialty.ilike.${escapedPattern},category.ilike.${escapedPattern}`;
+        countQuery = countQuery.or(searchFields);
+      }
+      const { count: realCount } = await countQuery;
+      const safeTotal = realCount ?? 0;
+      const computedPages = Math.max(1, Math.ceil(safeTotal / STORE_PAGE_SIZE));
+      return {
+        ...emptyBase,
+        products: [],
+        totalCount: safeTotal,
+        currentPage: safeRequestedPage,
+        totalPages: computedPages,
+        selectedDepartmentSlug: selectedDept?.slug ?? "",
+        selectedCategorySlug: selectedCategoryObj?.slug ?? "",
+        selectedSubcategorySlug: selectedSubcategoryObj?.slug ?? "",
+        selectedDepartmentName: selectedDept?.name ?? null,
+        selectedCategoryName: selectedCategoryObj?.name ?? null,
+        selectedSubcategoryName: selectedSubcategoryObj?.name ?? null,
+        outOfRange: true,
+        clampedPage: Math.min(safeRequestedPage, computedPages),
+        error: null,
+      };
+    }
+
     if (error) {
       console.error("Supabase store query failed:", error.message);
       return {
+        ...emptyBase,
         products: [],
-        departments,
-        categories,
         totalCount: 0,
         currentPage: 1,
         totalPages: 1,
-        pageSize: STORE_PAGE_SIZE,
         selectedDepartmentSlug: selectedDept?.slug ?? "",
-        selectedSubcategorySlug: matchingSubcategories[0]?.slug ?? "",
+        selectedCategorySlug: selectedCategoryObj?.slug ?? "",
+        selectedSubcategorySlug: selectedSubcategoryObj?.slug ?? "",
         selectedDepartmentName: selectedDept?.name ?? null,
-        selectedSubcategoryName: matchingSubcategories[0]?.name ?? null,
+        selectedCategoryName: selectedCategoryObj?.name ?? null,
+        selectedSubcategoryName: selectedSubcategoryObj?.name ?? null,
         outOfRange: false,
         clampedPage: 1,
         error: isMissingSchemaError(error.message)
@@ -572,17 +782,17 @@ export async function getPaginatedStoreCatalog(
 
     if (safeRequestedPage > totalPages) {
       return {
+        ...emptyBase,
         products: [],
-        departments,
-        categories,
         totalCount,
         currentPage: safeRequestedPage,
         totalPages,
-        pageSize: STORE_PAGE_SIZE,
         selectedDepartmentSlug: selectedDept?.slug ?? "",
-        selectedSubcategorySlug: matchingSubcategories[0]?.slug ?? "",
+        selectedCategorySlug: selectedCategoryObj?.slug ?? "",
+        selectedSubcategorySlug: selectedSubcategoryObj?.slug ?? "",
         selectedDepartmentName: selectedDept?.name ?? null,
-        selectedSubcategoryName: matchingSubcategories[0]?.name ?? null,
+        selectedCategoryName: selectedCategoryObj?.name ?? null,
+        selectedSubcategoryName: selectedSubcategoryObj?.name ?? null,
         outOfRange: true,
         clampedPage,
         error: null,
@@ -594,19 +804,19 @@ export async function getPaginatedStoreCatalog(
     const statsMap = await computeReviewStatsForIds(supabase, pageIds);
 
     return {
+      ...emptyBase,
       products: rawRows.map((row) =>
         mapDbRowToProduct(row, statsMap.get(row.id))
       ),
-      departments,
-      categories,
       totalCount,
       currentPage: safeRequestedPage,
       totalPages,
-      pageSize: STORE_PAGE_SIZE,
       selectedDepartmentSlug: selectedDept?.slug ?? "",
-      selectedSubcategorySlug: matchingSubcategories[0]?.slug ?? "",
+      selectedCategorySlug: selectedCategoryObj?.slug ?? "",
+      selectedSubcategorySlug: selectedSubcategoryObj?.slug ?? "",
       selectedDepartmentName: selectedDept?.name ?? null,
-      selectedSubcategoryName: matchingSubcategories[0]?.name ?? null,
+      selectedCategoryName: selectedCategoryObj?.name ?? null,
+      selectedSubcategoryName: selectedSubcategoryObj?.name ?? null,
       outOfRange: false,
       clampedPage: safeRequestedPage,
       error: null,
@@ -617,13 +827,16 @@ export async function getPaginatedStoreCatalog(
       products: [],
       departments: [],
       categories: [],
+      subcategories: [],
       totalCount: 0,
       currentPage: 1,
       totalPages: 1,
       pageSize: STORE_PAGE_SIZE,
       selectedDepartmentSlug: "",
+      selectedCategorySlug: "",
       selectedSubcategorySlug: "",
       selectedDepartmentName: null,
+      selectedCategoryName: null,
       selectedSubcategoryName: null,
       outOfRange: false,
       clampedPage: 1,
@@ -655,10 +868,12 @@ export async function getLiveProductsResult(): Promise<LiveProductsResult> {
     const taxonomy = await loadActiveTaxonomy(supabase);
     const fullCols: string = buildStoreProductSelectCols(
       taxonomy.schemaReady,
-      true
+      true,
+      taxonomy.subcategorySchemaReady
     );
     const fallbackCols: string = buildStoreProductSelectCols(
       taxonomy.schemaReady,
+      false,
       false
     );
 

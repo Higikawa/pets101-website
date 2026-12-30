@@ -14,6 +14,7 @@ import {
   User,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { clearAdmin2faCookieAction } from "./actions";
 
 type AuthMode = "signin" | "signup" | "forgot";
 
@@ -64,7 +65,12 @@ function LoginCardContent() {
       .eq("user_id", userId)
       .maybeSingle();
 
-    router.push(adminRow ? "/admin/verify" : safeNext || "/account");
+    if (adminRow) {
+      await clearAdmin2faCookieAction().catch(() => {});
+      router.push("/admin/verify");
+    } else {
+      router.push(safeNext || "/account");
+    }
     router.refresh();
   };
 
@@ -283,17 +289,7 @@ function LoginCardContent() {
             </div>
           </div>
 
-          {isCheckoutRedirect && mode !== "forgot" && (
-          <div
-            role="status"
-            className="mt-5 rounded-2xl border border-bronze/35 bg-canvas px-4 py-3 text-center text-xs font-medium leading-relaxed text-ink"
-          >
-            Sign in or create an account to complete your order — your cart items
-            are saved.
-          </div>
-        )}
-
-        {mode !== "forgot" && (
+          {mode !== "forgot" && (
             <div>
               <div className="flex items-center justify-between gap-2">
                 <label

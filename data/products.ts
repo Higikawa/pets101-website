@@ -25,6 +25,18 @@ export interface ProductCategoryRecord {
   sort_order: number;
   is_active: boolean;
   created_at?: string;
+  subcategoryCount?: number;
+  productCount?: number;
+}
+
+export interface ProductSubcategoryRecord {
+  id: string;
+  category_id: string;
+  name: string;
+  slug: string;
+  sort_order: number;
+  is_active: boolean;
+  created_at?: string;
   productCount?: number;
 }
 
@@ -116,6 +128,24 @@ export interface ProductReview {
   updated_at?: string;
 }
 
+export function isSafeImageUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    return true;
+  }
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return true;
+  }
+  if (
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed) ||
+    trimmed.toLowerCase().startsWith("data:image/svg+xml")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function normalizeImageList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -123,7 +153,7 @@ export function normalizeImageList(raw: unknown): string[] {
   for (const entry of raw) {
     if (typeof entry !== "string") continue;
     const trimmed = entry.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
+    if (!trimmed || !isSafeImageUrl(trimmed) || seen.has(trimmed)) continue;
     seen.add(trimmed);
     result.push(trimmed);
   }
@@ -280,6 +310,8 @@ export interface Product {
   category: ProductCategory;
   departmentId?: string;
   categoryId?: string;
+  subcategory?: string | null;
+  subcategoryId?: string;
   price: number;
   discountPercent?: number;
   unit: string;

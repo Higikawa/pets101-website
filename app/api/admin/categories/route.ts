@@ -48,7 +48,7 @@ export async function POST(req: Request) {
     const name = typeof body?.name === "string" ? body.name.trim() : "";
     if (name.length < 2) {
       return NextResponse.json(
-        { error: "Subcategory name must be at least 2 characters." },
+        { error: "Category name must be at least 2 characters." },
         { status: 400 }
       );
     }
@@ -56,7 +56,7 @@ export async function POST(req: Request) {
     const slug = buildCategorySlug(name);
     if (!slug) {
       return NextResponse.json(
-        { error: "Subcategory name must contain letters or numbers." },
+        { error: "Category name must contain letters or numbers." },
         { status: 400 }
       );
     }
@@ -76,7 +76,7 @@ export async function POST(req: Request) {
 
     if (!resolvedDept) {
       return NextResponse.json(
-        { error: "Please select a valid parent department for this subcategory." },
+        { error: "Please select a valid parent department for this category." },
         { status: 400 }
       );
     }
@@ -111,7 +111,7 @@ export async function POST(req: Request) {
     if (duplicate) {
       return NextResponse.json(
         {
-          error: `Subcategory "${duplicate.name}" already exists in ${resolvedDept.name}.`,
+          error: `Category "${duplicate.name}" already exists in ${resolvedDept.name}.`,
         },
         { status: 409 }
       );
@@ -155,7 +155,7 @@ export async function POST(req: Request) {
     if (insertErr || !inserted) {
       const status = insertErr?.code === "23505" ? 409 : 400;
       return NextResponse.json(
-        { error: insertErr?.message || "Failed to create subcategory." },
+        { error: insertErr?.message || "Failed to create category." },
         { status }
       );
     }
@@ -167,14 +167,14 @@ export async function POST(req: Request) {
     return NextResponse.json(
       {
         ok: true,
-        category: { ...inserted, productCount: 0 },
+        category: { ...inserted, subcategoryCount: 0, productCount: 0 },
       },
       { status: 201 }
     );
   } catch (err) {
     console.error("Error in POST /api/admin/categories:", err);
     return NextResponse.json(
-      { error: "Unexpected error creating subcategory." },
+      { error: "Unexpected error creating category." },
       { status: 500 }
     );
   }

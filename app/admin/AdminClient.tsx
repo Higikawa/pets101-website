@@ -3,6 +3,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ChangeEvent,
@@ -43,6 +44,7 @@ import {
   cleanOptionalText,
   formatAgeRange,
   getEffectivePrice,
+  isSafeImageUrl,
   normalizeColorOptions,
   normalizeImageList,
   type AgeUnit,
@@ -53,12 +55,14 @@ import {
   type ProductCategory,
   type ProductCategoryRecord,
   type ProductColorOption,
+  type ProductSubcategoryRecord,
 } from "@/data/products";
 import type { DbProductRow } from "@/lib/products";
 import { createClient } from "@/lib/supabase/client";
 import { signOutAction } from "@/app/login/actions";
 import { buildWhatsAppBillUrl, formatShortOrderId } from "@/lib/whatsapp";
 import { revalidateStoreAndAdmin } from "./actions";
+import SubcategoriesManagerPanel from "./SubcategoriesManagerPanel";
 
 export interface AdminCustomerRecord {
   user_id: string;
@@ -127,7 +131,9 @@ interface AdminClientProps {
   initialOrders: AdminOrderRecord[];
   initialDepartments?: DepartmentRecord[];
   initialCategories?: ProductCategoryRecord[];
+  initialSubcategories?: ProductSubcategoryRecord[];
   schemaReady?: boolean;
+  subcategorySchemaReady?: boolean;
   adminEmail: string;
   initialLoadError?: string | null;
 }
@@ -137,8 +143,10 @@ interface ProductFormState {
   name: string;
   department: DepartmentId;
   category: ProductCategory;
+  subcategory: string;
   department_id: string;
   category_id: string;
+  subcategory_id: string;
   price: string;
   discount_percent: string;
   unit: string;
@@ -263,21 +271,76 @@ async function compressProductImage(file: File): Promise<{
   ext: string;
   contentType: string;
 }> {
+  const MAX_RAW_BYTES = 15 * 1024 * 1024;
+  const MAX_UPLOAD_BYTES = 4.5 * 1024 * 1024;
   const MAX_DIMENSION = 900;
   const QUALITY = 0.82;
+  const TIMEOUT_MS = 15000;
+
+  if (file.size === 0) {
+    throw new Error("Selected image file is empty.");
+  }
+  if (file.size > MAX_RAW_BYTES) {
+    throw new Error("Image must be 15 MB or smaller.");
+  }
+
+  const rawMime = (file.type || "").toLowerCase();
+  const normalizedMime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+  const supportedRawMime =
+    normalizedMime === "image/jpeg" ||
+    normalizedMime === "image/png" ||
+    normalizedMime === "image/webp" ||
+    normalizedMime === "image/gif";
+  const fallbackExt =
+    normalizedMime === "image/png"
+      ? "png"
+      : normalizedMime === "image/gif"
+        ? "gif"
+        : normalizedMime === "image/jpeg"
+          ? "jpg"
+          : "webp";
+
+  // Preserve animated GIFs and skip unnecessary re-encoding for already-compact files.
+  if (
+    normalizedMime === "image/gif" ||
+    (supportedRawMime && file.size <= 150 * 1024)
+  ) {
+    return { blob: file, ext: fallbackExt, contentType: normalizedMime };
+  }
+
   const objectUrl = URL.createObjectURL(file);
+  const canvas = document.createElement("canvas");
 
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const element = new window.Image();
-      element.onload = () => resolve(element);
-      element.onerror = () =>
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error("Image decoding timed out."));
+      }, TIMEOUT_MS);
+      element.onload = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(element);
+      };
+      element.onerror = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
         reject(new Error("Could not decode the selected image."));
+      };
       element.src = objectUrl;
     });
 
     let targetWidth = img.naturalWidth || img.width;
     let targetHeight = img.naturalHeight || img.height;
+
+    if (!targetWidth || !targetHeight) {
+      throw new Error("Selected image has invalid dimensions.");
+    }
 
     if (targetWidth > MAX_DIMENSION || targetHeight > MAX_DIMENSION) {
       if (targetWidth >= targetHeight) {
@@ -289,7 +352,6 @@ async function compressProductImage(file: File): Promise<{
       }
     }
 
-    const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, targetWidth);
     canvas.height = Math.max(1, targetHeight);
 
@@ -302,24 +364,53 @@ async function compressProductImage(file: File): Promise<{
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-    const webpBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/webp", QUALITY)
-    );
+    const encodeBlob = (mime: string) =>
+      new Promise<Blob | null>((resolve) => {
+        let done = false;
+        const timer = window.setTimeout(() => {
+          if (done) return;
+          done = true;
+          resolve(null);
+        }, TIMEOUT_MS);
+        try {
+          canvas.toBlob(
+            (blob) => {
+              if (done) return;
+              done = true;
+              window.clearTimeout(timer);
+              resolve(blob);
+            },
+            mime,
+            QUALITY
+          );
+        } catch {
+          if (!done) {
+            done = true;
+            window.clearTimeout(timer);
+            resolve(null);
+          }
+        }
+      });
 
-    if (webpBlob && webpBlob.type === "image/webp") {
+    const webpBlob = await encodeBlob("image/webp");
+    if (webpBlob && webpBlob.type === "image/webp" && webpBlob.size > 0) {
       return { blob: webpBlob, ext: "webp", contentType: "image/webp" };
     }
 
-    const jpegBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", QUALITY)
-    );
-
-    if (jpegBlob) {
+    const jpegBlob = await encodeBlob("image/jpeg");
+    if (jpegBlob && jpegBlob.size > 0) {
       return { blob: jpegBlob, ext: "jpg", contentType: "image/jpeg" };
     }
 
     throw new Error("Failed to compress image.");
+  } catch (err) {
+    if (supportedRawMime && file.size <= MAX_UPLOAD_BYTES) {
+      return { blob: file, ext: fallbackExt, contentType: normalizedMime };
+    }
+    throw err;
   } finally {
+    canvas.width = 0;
+    canvas.height = 0;
     URL.revokeObjectURL(objectUrl);
   }
 }
@@ -340,8 +431,10 @@ function makeEmptyForm(
     name: "",
     department: defaultDept?.slug ?? "dogs",
     category: defaultCat?.name ?? "",
+    subcategory: "",
     department_id: defaultDept?.id ?? "",
     category_id: defaultCat?.id ?? "",
+    subcategory_id: "",
     price: "",
     discount_percent: "0",
     unit: "",
@@ -405,8 +498,10 @@ function rowToForm(
     name: row.name,
     department: matchedDept?.slug ?? row.department,
     category: matchedCat?.name ?? row.category,
+    subcategory: row.subcategory ?? "",
     department_id: resolvedDeptId,
     category_id: matchedCat?.id ?? row.category_id ?? "",
+    subcategory_id: row.subcategory_id ?? "",
     price: String(row.price),
     discount_percent: String(
       Math.max(0, Math.min(90, Math.round(Number(row.discount_percent ?? 0) || 0)))
@@ -579,7 +674,9 @@ export default function AdminClient({
   initialOrders,
   initialDepartments = [],
   initialCategories = [],
+  initialSubcategories = [],
   schemaReady = true,
+  subcategorySchemaReady = false,
   adminEmail,
   initialLoadError = null,
 }: AdminClientProps) {
@@ -594,6 +691,8 @@ export default function AdminClient({
     useState<DepartmentRecord[]>(initialDepartments);
   const [categories, setCategories] =
     useState<ProductCategoryRecord[]>(initialCategories);
+  const [subcategories, setSubcategories] =
+    useState<ProductSubcategoryRecord[]>(initialSubcategories);
   const [searchQuery, setSearchQuery] = useState("");
   const [deptFilter, setDeptFilter] = useState<"all" | string>("all");
   const [customerSearch, setCustomerSearch] = useState("");
@@ -638,7 +737,12 @@ export default function AdminClient({
   const [activeMediaTab, setActiveMediaTab] = useState<string>("general");
   const [photoUrlInput, setPhotoUrlInput] = useState("");
   const [uploadingImage, setUploadingImage] = useState(false);
+  const photoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadProgress, setUploadProgress] = useState("");
   const [uploadNote, setUploadNote] = useState<string | null>(null);
+  const [failedAdminPhotos, setFailedAdminPhotos] = useState<
+    Record<string, boolean>
+  >({});
   const [savingForm, setSavingForm] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -657,10 +761,10 @@ export default function AdminClient({
   const [processingRefund, setProcessingRefund] = useState(false);
   const [refundModalError, setRefundModalError] = useState<string | null>(null);
 
-  // Taxonomy (2-tier Departments -> Subcategories) & bulk transfer state
+  // Taxonomy (3-tier Departments -> Categories -> Subcategories) & bulk transfer state
   const [categoriesModalOpen, setCategoriesModalOpen] = useState(false);
   const [taxonomyModalTab, setTaxonomyModalTab] = useState<
-    "departments" | "subcategories"
+    "departments" | "categories" | "subcategories"
   >("departments");
   const [categoryModalBanner, setCategoryModalBanner] = useState<{
     type: "success" | "error";
@@ -934,6 +1038,21 @@ export default function AdminClient({
     );
   }, [sortedCategories, form.department_id, form.category_id]);
 
+  const productModalNestedSubcategories = useMemo(() => {
+    if (!form.category_id) return [];
+    return [...subcategories]
+      .filter(
+        (sub) =>
+          sub.category_id === form.category_id &&
+          (sub.is_active !== false || sub.id === form.subcategory_id)
+      )
+      .sort(
+        (a, b) =>
+          (a.sort_order ?? 0) - (b.sort_order ?? 0) ||
+          a.name.localeCompare(b.name)
+      );
+  }, [subcategories, form.category_id, form.subcategory_id]);
+
   const resolveAdminDepartmentLabel = (row: DbProductRow): string => {
     if (row.department_id && departmentById.has(row.department_id)) {
       return departmentById.get(row.department_id)!.name;
@@ -1011,6 +1130,9 @@ export default function AdminClient({
     setPhotoUrlInput("");
     setUploadNote(null);
     setFormError(null);
+    if (photoFileInputRef.current) {
+      photoFileInputRef.current.value = "";
+    }
     setModalOpen(true);
   };
 
@@ -1023,6 +1145,9 @@ export default function AdminClient({
     setPhotoUrlInput("");
     setUploadNote(null);
     setFormError(null);
+    if (photoFileInputRef.current) {
+      photoFileInputRef.current.value = "";
+    }
     setModalOpen(true);
   };
 
@@ -1122,11 +1247,7 @@ export default function AdminClient({
   const handleAddPhotoUrl = () => {
     const trimmedUrl = photoUrlInput.trim();
     if (!trimmedUrl) return;
-    if (
-      !trimmedUrl.startsWith("http://") &&
-      !trimmedUrl.startsWith("https://") &&
-      !trimmedUrl.startsWith("/")
-    ) {
+    if (!isSafeImageUrl(trimmedUrl)) {
       setFormError("Image URL must start with https://, http://, or /.");
       return;
     }
@@ -1158,16 +1279,27 @@ export default function AdminClient({
       department: deptObj?.slug ?? newDeptId,
       category_id: "",
       category: "",
+      subcategory_id: "",
+      subcategory: "",
     }));
   };
 
   const handleMultiImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
+    const inputEl = e.currentTarget;
+    const files = Array.from(inputEl.files ?? []);
     if (files.length === 0) return;
+
+    const targetTab = activeMediaTab;
+    const targetColorIdx = targetTab.startsWith("color:")
+      ? Number(targetTab.slice("color:".length))
+      : -1;
 
     setFormError(null);
     setUploadNote(null);
     setUploadingImage(true);
+    setUploadProgress(
+      `Preparing ${files.length} ${files.length === 1 ? "photo" : "photos"}...`
+    );
 
     const uploadedUrls: string[] = [];
     const failedFiles: string[] = [];
@@ -1176,6 +1308,9 @@ export default function AdminClient({
     try {
       for (let i = 0; i < files.length; i += 1) {
         const file = files[i];
+        setUploadProgress(`Uploading ${i + 1} of ${files.length}...`);
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), 30000);
         try {
           const compressed = await compressProductImage(file);
           const safeBase = file.name
@@ -1194,45 +1329,106 @@ export default function AdminClient({
           const uploadRes = await fetch("/api/admin/products/upload", {
             method: "POST",
             body: uploadForm,
+            signal: controller.signal,
           });
-          const uploadData = (await uploadRes.json().catch(() => null)) as {
-            ok?: boolean;
-            publicUrl?: string;
-            error?: string;
-          } | null;
+          const resType = (
+            uploadRes.headers.get("content-type") || ""
+          ).toLowerCase();
+          const uploadData = resType.includes("application/json")
+            ? ((await uploadRes.json().catch(() => null)) as {
+                ok?: boolean;
+                publicUrl?: string;
+                error?: string;
+              } | null)
+            : null;
 
           if (!uploadRes.ok || !uploadData?.publicUrl) {
-            failedFiles.push(
-              `${file.name}: ${uploadData?.error || "upload failed"}`
-            );
+            const errMsg =
+              uploadData?.error ||
+              (uploadRes.status === 401 || uploadRes.status === 403
+                ? "Admin 2FA verification expired. Please re-verify your session."
+                : `Upload failed (HTTP ${uploadRes.status})`);
+            if (is2faExpiryResponse(uploadRes.status, errMsg)) {
+              setBanner({
+                type: "error",
+                text: errMsg,
+                needs2faReverify: true,
+              });
+            }
+            failedFiles.push(`${file.name}: ${errMsg}`);
             continue;
           }
 
           uploadedUrls.push(uploadData.publicUrl);
           totalBytes += compressed.blob.size;
         } catch (err) {
-          failedFiles.push(
-            `${file.name}: ${err instanceof Error ? err.message : "upload failed"}`
-          );
+          const msg =
+            err instanceof DOMException && err.name === "AbortError"
+              ? "upload timed out after 30s"
+              : err instanceof Error
+                ? err.message
+                : "upload failed";
+          failedFiles.push(`${file.name}: ${msg}`);
+        } finally {
+          window.clearTimeout(timeoutId);
         }
       }
 
       if (uploadedUrls.length > 0) {
-        updateActivePhotos((prev) => [...prev, ...uploadedUrls]);
+        setForm((prev) => {
+          if (
+            targetTab.startsWith("color:") &&
+            targetColorIdx >= 0 &&
+            targetColorIdx < prev.color_options.length
+          ) {
+            return {
+              ...prev,
+              color_options: prev.color_options.map((color, idx) =>
+                idx === targetColorIdx
+                  ? {
+                      ...color,
+                      images: normalizeImageList([
+                        ...normalizeImageList(color.images),
+                        ...uploadedUrls,
+                      ]),
+                    }
+                  : color
+              ),
+            };
+          }
+          return {
+            ...prev,
+            gallery_images: normalizeImageList([
+              ...normalizeImageList(prev.gallery_images),
+              ...uploadedUrls,
+            ]),
+          };
+        });
         const totalKb = Math.max(1, Math.round(totalBytes / 1024));
         setUploadNote(
           `Uploaded ${uploadedUrls.length} ${
             uploadedUrls.length === 1 ? "photo" : "photos"
-          } (auto-compressed, ${totalKb} KB total)`
+          } (${totalKb} KB total)`
         );
       }
 
       if (failedFiles.length > 0) {
         setFormError(`Some uploads failed: ${failedFiles.join(" · ")}`);
       }
+    } catch (outerErr) {
+      setFormError(
+        outerErr instanceof Error
+          ? outerErr.message
+          : "Unexpected error uploading photos."
+      );
     } finally {
       setUploadingImage(false);
-      e.target.value = "";
+      setUploadProgress("");
+      try {
+        inputEl.value = "";
+      } catch {
+        // Ignore if input was unmounted mid-upload
+      }
     }
   };
 
@@ -1259,7 +1455,7 @@ export default function AdminClient({
       !trimmedUnit
     ) {
       setFormError(
-        "Please complete all compulsory fields (Name, Department, Subcategory, Price, Unit, and Stock)."
+        "Please complete all compulsory fields (Name, Department, Category, Price, Unit, and Stock)."
       );
       return;
     }
@@ -1339,8 +1535,10 @@ export default function AdminClient({
       name: trimmedName,
       department: form.department,
       category: form.category,
+      subcategory: cleanOptionalText(form.subcategory),
       department_id: form.department_id || undefined,
       category_id: form.category_id || undefined,
+      subcategory_id: cleanOptionalText(form.subcategory_id),
       price: Math.round(parsedPrice),
       discount_percent: normalizedDiscount,
       unit: trimmedUnit,
@@ -1783,9 +1981,10 @@ export default function AdminClient({
         return;
       }
 
-      // Reload fresh taxonomy & products if complex collision merges occurred
-      const [freshTaxRes] = await Promise.all([
+      // Reload fresh taxonomy (categories & nested subcategories) in case collision merges occurred
+      const [freshCatRes, freshSubRes] = await Promise.all([
         fetch("/api/admin/categories").then((r) => r.json().catch(() => null)),
+        fetch("/api/admin/subcategories").then((r) => r.json().catch(() => null)),
       ]);
       const targetDept = departments.find((d) => d.id === deleteDeptTransferId);
       setDepartments((prev) => prev.filter((d) => d.id !== dept.id));
@@ -1802,8 +2001,8 @@ export default function AdminClient({
           )
         );
       }
-      if (Array.isArray(freshTaxRes?.categories)) {
-        setCategories(freshTaxRes.categories as ProductCategoryRecord[]);
+      if (Array.isArray(freshCatRes?.categories)) {
+        setCategories(freshCatRes.categories as ProductCategoryRecord[]);
       } else if (targetDept) {
         setCategories((prev) =>
           prev.map((c) =>
@@ -1812,6 +2011,9 @@ export default function AdminClient({
               : c
           )
         );
+      }
+      if (Array.isArray(freshSubRes?.subcategories)) {
+        setSubcategories(freshSubRes.subcategories as ProductSubcategoryRecord[]);
       }
       setDeleteDeptTargetId(null);
       await revalidateStoreAndAdmin();
@@ -2126,6 +2328,8 @@ export default function AdminClient({
                   ...prod,
                   category: targetName,
                   category_id: targetCatId,
+                  subcategory_id: null,
+                  subcategory: null,
                   department_id:
                     result.transferredToDepartmentId ?? prod.department_id,
                   department:
@@ -2228,6 +2432,8 @@ export default function AdminClient({
                 ...prod,
                 category_id: finalTargetId,
                 category: finalTargetName || prod.category,
+                subcategory_id: null,
+                subcategory: null,
                 department_id: finalDeptId ?? prod.department_id,
                 department: finalDeptSlug ?? prod.department,
               }
@@ -2304,6 +2510,8 @@ export default function AdminClient({
                 ...prod,
                 category_id: finalTargetId,
                 category: finalTargetName || prod.category,
+                subcategory_id: null,
+                subcategory: null,
                 department_id: finalDeptId ?? prod.department_id,
                 department: finalDeptSlug ?? prod.department,
               }
@@ -2759,6 +2967,17 @@ export default function AdminClient({
 
   return (
     <div className="mx-auto max-w-7xl px-4 pb-16 pt-6 sm:px-6">
+      {/* Kept outside the portal/overflow modal so Chromium/Brave never clips or blanks the modal when opening the OS file picker */}
+      <input
+        ref={photoFileInputRef}
+        id="admin-photo-upload-input"
+        type="file"
+        multiple
+        accept="image/*"
+        disabled={uploadingImage}
+        onChange={handleMultiImageUpload}
+        className="hidden"
+      />
       {/* Top Bar */}
       <section className="rounded-[1.75rem] border border-warm-border bg-surface p-5 shadow-sm sm:rounded-4xl sm:p-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -2877,16 +3096,16 @@ export default function AdminClient({
                 type="button"
                 onClick={openManageCategoriesModal}
                 disabled={!schemaReady}
-                title={
-                  schemaReady
-                    ? "Manage departments & subcategories"
-                    : "Run the latest SQL migration to enable 2-tier taxonomy management"
-                }
+                  title={
+                    schemaReady
+                      ? "Manage departments, categories & subcategories"
+                      : "Run the latest SQL migration to enable 3-tier taxonomy management"
+                  }
                 className="inline-flex items-center gap-1.5 rounded-full border border-bronze/35 bg-canvas px-4 py-1.5 text-xs font-semibold text-ink shadow-xs transition hover:border-forest/45 hover:bg-muted-surface hover:text-forest disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <FolderCog className="h-3.5 w-3.5 text-bronze" />
                 <span>
-                  Manage Taxonomy ({departments.length} depts · {categories.length} subcats)
+                  Manage Taxonomy ({departments.length} depts · {categories.length} cats · {subcategories.length} subcats)
                 </span>
               </button>
             </div>
@@ -3355,6 +3574,9 @@ export default function AdminClient({
                           </p>
                           <p className="text-xs text-stone-ink">
                             {product.category}
+                            {cleanOptionalText(product.subcategory)
+                              ? ` › ${cleanOptionalText(product.subcategory)}`
+                              : ""}
                           </p>
                         </td>
 
@@ -3493,6 +3715,9 @@ export default function AdminClient({
                       <p className="mt-0.5 text-xs text-stone-ink">
                         {resolveAdminDepartmentLabel(product)} ·{" "}
                         {product.category}
+                        {cleanOptionalText(product.subcategory)
+                          ? ` › ${cleanOptionalText(product.subcategory)}`
+                          : ""}
                       </p>
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         {(() => {
@@ -4128,14 +4353,14 @@ export default function AdminClient({
       {isClient &&
         modalOpen &&
         createPortal(
-          <div className="fixed inset-0 z-100 flex items-center justify-center bg-[#1F1B16]/50 p-4 backdrop-blur-sm">
+          <div className="fixed inset-0 z-100 flex items-center justify-center bg-[#1F1B16]/60 p-4">
           <div
             role="dialog"
             aria-modal="true"
             aria-label={editingProduct ? `Edit ${editingProduct.name}` : "Add Product"}
-            className="relative flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-4xl border border-warm-border bg-surface shadow-2xl"
+            className="relative flex max-h-[92vh] w-full max-w-2xl flex-col rounded-4xl border border-warm-border bg-surface shadow-xl"
           >
-            <div className="sticky top-0 z-20 flex shrink-0 items-start justify-between gap-4 border-b border-warm-border/70 bg-surface px-6 pb-4 pt-6 sm:px-8 sm:pt-7">
+            <div className="flex shrink-0 items-start justify-between gap-4 rounded-t-4xl border-b border-warm-border/70 bg-surface px-6 pb-4 pt-6 sm:px-8 sm:pt-7">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-bronze">
                   {editingProduct ? "Update Inventory Item" : "New Inventory Item"}
@@ -4155,7 +4380,7 @@ export default function AdminClient({
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-6 pb-6 pt-5 sm:px-8 sm:pb-8">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-b-4xl bg-surface px-6 pb-6 pt-5 sm:px-8 sm:pb-8">
             <form onSubmit={handleSaveProduct} className="space-y-4">
               {/* Name & Optional Admin-Only Product Code */}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -4194,8 +4419,8 @@ export default function AdminClient({
                 </div>
               </div>
 
-              {/* Department & Category */}
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {/* Department, Category & Optional Nested Subcategory */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div>
                   <label className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
                     Department *
@@ -4218,7 +4443,7 @@ export default function AdminClient({
 
                 <div>
                   <label className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
-                    Subcategory *
+                    Category *
                   </label>
                   <select
                     required
@@ -4232,6 +4457,8 @@ export default function AdminClient({
                         ...prev,
                         category_id: nextId,
                         category: catObj?.name ?? "",
+                        subcategory_id: "",
+                        subcategory: "",
                       }));
                     }}
                     disabled={!form.department_id}
@@ -4240,14 +4467,53 @@ export default function AdminClient({
                     <option value="">
                       {form.department_id
                         ? productModalSubcategories.length > 0
-                          ? "-- Select Subcategory --"
-                          : "No subcategories in this department"
+                          ? "-- Select Category --"
+                          : "No categories in this department"
                         : "-- Choose Department first --"}
                     </option>
                     {productModalSubcategories.map((cat) => (
                       <option key={cat.id} value={cat.id}>
                         {cat.name}
                         {cat.is_active === false ? " (Hidden)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
+                    Subcategory (Optional)
+                  </label>
+                  <select
+                    value={form.subcategory_id}
+                    onChange={(e) => {
+                      const nextSubId = e.target.value;
+                      const subObj = subcategories.find(
+                        (s) => s.id === nextSubId
+                      );
+                      setForm((prev) => ({
+                        ...prev,
+                        subcategory_id: nextSubId,
+                        subcategory: subObj?.name ?? "",
+                      }));
+                    }}
+                    disabled={
+                      !form.category_id ||
+                      productModalNestedSubcategories.length === 0
+                    }
+                    className="mt-1.5 w-full rounded-2xl border border-warm-border bg-canvas px-4 py-2.5 text-sm text-ink focus:border-forest focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <option value="">
+                      {!form.category_id
+                        ? "-- Choose Category first --"
+                        : productModalNestedSubcategories.length > 0
+                          ? "— None / Optional —"
+                          : "No subcategories yet"}
+                    </option>
+                    {productModalNestedSubcategories.map((sub) => (
+                      <option key={sub.id} value={sub.id}>
+                        {sub.name}
+                        {sub.is_active === false ? " (Hidden)" : ""}
                       </option>
                     ))}
                   </select>
@@ -4646,8 +4912,9 @@ export default function AdminClient({
 
                   <button
                     type="button"
+                    disabled={uploadingImage}
                     onClick={handleAddColorOption}
-                    className="inline-flex items-center gap-1 rounded-full bg-forest px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-forest-dark"
+                    className="inline-flex items-center gap-1 rounded-full bg-forest px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-forest-dark disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     Add Color
@@ -4692,9 +4959,10 @@ export default function AdminClient({
                         <span>{swatch.name}</span>
                         <button
                           type="button"
+                          disabled={uploadingImage}
                           onClick={() => handleRemoveColorOption(idx)}
                           aria-label={`Remove ${swatch.name}`}
-                          className="ml-0.5 rounded-full p-0.5 text-stone-ink transition hover:bg-terracotta/15 hover:text-terracotta"
+                          className="ml-0.5 rounded-full p-0.5 text-stone-ink transition hover:bg-terracotta/15 hover:text-terracotta disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -4708,11 +4976,12 @@ export default function AdminClient({
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
+                      disabled={uploadingImage}
                       onClick={() => {
                         setActiveMediaTab("general");
                         setUploadNote(null);
                       }}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                         !isColorTabActive
                           ? "bg-forest text-white shadow-xs"
                           : "border border-warm-border bg-surface text-stone-ink hover:text-ink"
@@ -4729,11 +4998,12 @@ export default function AdminClient({
                         <button
                           key={`media-tab-${swatch.name}-${idx}`}
                           type="button"
+                          disabled={uploadingImage}
                           onClick={() => {
                             setActiveMediaTab(tabKey);
                             setUploadNote(null);
                           }}
-                          className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                          className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                             isActive
                               ? "bg-forest text-white shadow-xs"
                               : "border border-warm-border bg-surface text-stone-ink hover:text-ink"
@@ -4754,27 +5024,30 @@ export default function AdminClient({
                   {/* Active Subsection Upload + URL Toolbar */}
                   <div className="mt-3 rounded-2xl border border-warm-border/75 bg-surface p-3.5">
                     <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-                      <label className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-bronze px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#49381F]">
+                      <button
+                        type="button"
+                        disabled={uploadingImage}
+                        onClick={() => {
+                          if (!uploadingImage) {
+                            photoFileInputRef.current?.click();
+                          }
+                        }}
+                        className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full bg-bronze px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#49381F] disabled:cursor-not-allowed disabled:opacity-75 ${
+                          uploadingImage ? "" : "cursor-pointer"
+                        }`}
+                      >
                         {uploadingImage ? (
                           <>
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            Uploading...
+                            <span>{uploadProgress || "Uploading..."}</span>
                           </>
                         ) : (
                           <>
                             <ImagePlus className="h-3.5 w-3.5" />
-                            Upload Photos
+                            <span>Upload Photos</span>
                           </>
                         )}
-                        <input
-                          type="file"
-                          multiple
-                          accept="image/*"
-                          disabled={uploadingImage}
-                          onChange={handleMultiImageUpload}
-                          className="sr-only"
-                        />
-                      </label>
+                      </button>
 
                       <div className="flex flex-1 items-center gap-2">
                         <input
@@ -4823,13 +5096,28 @@ export default function AdminClient({
                             }`}
                           >
                             <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-white">
-                              <Image
-                                src={imgUrl}
-                                alt={`Photo ${idx + 1}`}
-                                fill
-                                sizes="140px"
-                                className="object-contain p-1"
-                              />
+                              {failedAdminPhotos[imgUrl] ? (
+                                <div className="flex h-full w-full flex-col items-center justify-center bg-canvas text-[10px] font-medium text-stone-ink">
+                                  <span className="font-serif text-sm font-semibold text-bronze">
+                                    P&amp;H
+                                  </span>
+                                  <span>Preview unavailable</span>
+                                </div>
+                              ) : (
+                                <Image
+                                  src={imgUrl}
+                                  alt={`Photo ${idx + 1}`}
+                                  fill
+                                  sizes="140px"
+                                  onError={() =>
+                                    setFailedAdminPhotos((prev) => ({
+                                      ...prev,
+                                      [imgUrl]: true,
+                                    }))
+                                  }
+                                  className="object-contain p-1"
+                                />
+                              )}
                               {idx === 0 && (
                                 <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-full bg-forest px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs">
                                   <Star className="h-2.5 w-2.5 fill-white" />
@@ -4958,7 +5246,7 @@ export default function AdminClient({
 
           return (
             <div
-              className="fixed inset-0 z-100 flex items-center justify-center bg-[#1F1B16]/50 p-4 backdrop-blur-sm"
+              className="fixed inset-0 z-100 flex items-center justify-center bg-[#1F1B16]/60 p-4"
               onClick={() => !processingRefund && setRefundTarget(null)}
             >
               <div
@@ -5132,7 +5420,7 @@ export default function AdminClient({
         deleteTarget &&
         createPortal(
         <div
-          className="fixed inset-0 z-100 flex items-center justify-center bg-[#1F1B16]/50 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-100 flex items-center justify-center bg-[#1F1B16]/60 p-4"
           onClick={() => !deleting && setDeleteTarget(null)}
         >
           <div
@@ -5180,7 +5468,7 @@ export default function AdminClient({
         categoriesModalOpen &&
         createPortal(
           <div
-            className="fixed inset-0 z-100 flex items-start justify-center overflow-y-auto bg-[#1F1B16]/50 p-4 backdrop-blur-sm sm:items-center"
+            className="fixed inset-0 z-100 flex items-start justify-center overflow-y-auto bg-[#1F1B16]/60 p-4 sm:items-center"
             onClick={() => {
               if (
                 !addingDept &&
@@ -5202,10 +5490,10 @@ export default function AdminClient({
               <div className="flex items-start justify-between gap-4 border-b border-warm-border/70 pb-4">
                 <div>
                   <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-bronze">
-                    2-Tier Storefront Taxonomy
+                    3-Tier Storefront Taxonomy
                   </p>
                   <h2 className="mt-1 font-serif text-2xl font-semibold text-ink">
-                    Manage Departments &amp; Subcategories
+                    Departments, Categories &amp; Subcategories
                   </h2>
                 </div>
                 <button
@@ -5228,7 +5516,7 @@ export default function AdminClient({
               </div>
 
               {/* Segmented Modal Tab Switcher */}
-              <div className="mt-4 inline-flex rounded-full border border-warm-border bg-muted-surface/70 p-1">
+              <div className="mt-4 inline-flex flex-wrap rounded-full border border-warm-border bg-muted-surface/70 p-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -5246,6 +5534,20 @@ export default function AdminClient({
                 <button
                   type="button"
                   onClick={() => {
+                    setTaxonomyModalTab("categories");
+                    setCategoryModalBanner(null);
+                  }}
+                  className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                    taxonomyModalTab === "categories"
+                      ? "bg-forest text-white shadow-xs"
+                      : "text-stone-ink hover:text-ink"
+                  }`}
+                >
+                  Categories ({sortedCategories.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     setTaxonomyModalTab("subcategories");
                     setCategoryModalBanner(null);
                   }}
@@ -5255,7 +5557,7 @@ export default function AdminClient({
                       : "text-stone-ink hover:text-ink"
                   }`}
                 >
-                  Subcategories ({sortedCategories.length})
+                  Subcategories ({subcategories.length})
                 </button>
               </div>
 
@@ -5287,7 +5589,27 @@ export default function AdminClient({
                 </div>
               )}
 
-              {taxonomyModalTab === "departments" ? (
+              {taxonomyModalTab === "subcategories" ? (
+                <SubcategoriesManagerPanel
+                  departments={sortedDepartments}
+                  categories={sortedCategories}
+                  subcategories={subcategories}
+                  products={products}
+                  subcategorySchemaReady={subcategorySchemaReady}
+                  onSubcategoriesChange={setSubcategories}
+                  onProductsChange={setProducts}
+                  onBanner={setCategoryModalBanner}
+                  on2faCheck={(status, msg) => {
+                    if (is2faExpiryResponse(status, msg)) {
+                      setBanner({
+                        type: "error",
+                        text: msg || "Admin 2FA verification expired.",
+                        needs2faReverify: true,
+                      });
+                    }
+                  }}
+                />
+              ) : taxonomyModalTab === "departments" ? (
                 <>
                   {/* Add Department Form */}
                   <form
@@ -5409,7 +5731,7 @@ export default function AdminClient({
                                     #{dept.sort_order}
                                   </span>
                                   <span className="rounded-full bg-forest/10 px-2.5 py-0.5 text-[11px] font-semibold text-forest">
-                                    {catCount} subcats · {prodCount} products
+                                    {catCount} cats · {prodCount} products
                                   </span>
                                 </div>
 
@@ -5467,7 +5789,7 @@ export default function AdminClient({
                                   otherDepts.length > 0 ? (
                                     <div className="space-y-2.5">
                                       <p className="font-medium text-ink">
-                                        Transfer all {catCount} subcategories &amp;{" "}
+                                        Transfer all {catCount} categories &amp;{" "}
                                         {prodCount} products to:
                                       </p>
                                       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -5568,13 +5890,13 @@ export default function AdminClient({
                 </>
               ) : (
                 <>
-                  {/* Add Subcategory Form */}
+                  {/* Add Category Form */}
                   <form
                     onSubmit={handleAddCategory}
                     className="mt-5 rounded-3xl border border-warm-border/80 bg-canvas/75 p-4"
                   >
                     <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-forest">
-                      Add New Subcategory
+                      Add New Category
                     </p>
                     <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
                       <input
@@ -5583,7 +5905,7 @@ export default function AdminClient({
                         minLength={2}
                         value={newCategoryName}
                         onChange={(e) => setNewCategoryName(e.target.value)}
-                        placeholder="e.g., Wet Dog Food, Cat Treats, Supplements"
+                        placeholder="e.g., Toys, Accessories, Food, Treats"
                         className="rounded-2xl border border-warm-border bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none sm:col-span-5"
                       />
                       <select
@@ -5621,14 +5943,14 @@ export default function AdminClient({
                     </div>
                   </form>
 
-                  {/* Subcategories List */}
+                  {/* Categories List */}
                   <div className="mt-5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-bronze">
-                        Subcategories ({sortedCategories.length})
+                        Categories ({sortedCategories.length})
                       </p>
                       <select
-                        aria-label="Filter subcategories by department"
+                        aria-label="Filter categories by department"
                         value={subcatDeptFilter}
                         onChange={(e) => setSubcatDeptFilter(e.target.value)}
                         className="rounded-full border border-warm-border bg-canvas px-3 py-1 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
@@ -5798,7 +6120,7 @@ export default function AdminClient({
                                         </p>
                                         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                                           <select
-                                            aria-label={`Target subcategory for ${cat.name}`}
+                                            aria-label={`Target category for ${cat.name}`}
                                             value={deleteTransferTargetId}
                                             onChange={(e) =>
                                               setDeleteTransferTargetId(
@@ -5853,14 +6175,14 @@ export default function AdminClient({
                                       </div>
                                     ) : (
                                       <p className="text-terracotta">
-                                        Add another subcategory first before
+                                        Add another category first before
                                         deleting this one.
                                       </p>
                                     )
                                   ) : (
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                       <span className="text-stone-ink">
-                                        Delete empty subcategory &ldquo;
+                                        Delete empty category &ldquo;
                                         {cat.name}&rdquo;?
                                       </span>
                                       <div className="flex items-center gap-1.5">
@@ -5904,15 +6226,15 @@ export default function AdminClient({
                   {sortedCategories.length >= 2 && (
                     <div className="mt-5 rounded-3xl border border-bronze/30 bg-muted-surface/50 p-4">
                       <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-bronze">
-                        Transfer All Products Between Subcategories
+                        Transfer All Products Between Categories
                       </p>
                       <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
                         <div className="sm:col-span-5">
                           <label className="mb-1 block text-[11px] font-medium text-stone-ink">
-                            From Subcategory
+                            From Category
                           </label>
                           <select
-                            aria-label="From subcategory"
+                            aria-label="From category"
                             value={transferAllFromId}
                             onChange={(e) => {
                               setTransferAllFromId(e.target.value);
@@ -5937,10 +6259,10 @@ export default function AdminClient({
 
                         <div className="sm:col-span-5">
                           <label className="mb-1 block text-[11px] font-medium text-stone-ink">
-                            To Subcategory
+                            To Category
                           </label>
                           <select
-                            aria-label="To subcategory"
+                            aria-label="To category"
                             value={transferAllToId}
                             onChange={(e) => {
                               setTransferAllToId(e.target.value);
@@ -5974,7 +6296,7 @@ export default function AdminClient({
                           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                             <p className="text-xs text-stone-ink">
                               {sameCat
-                                ? "Select two different subcategories to transfer products."
+                                ? "Select two different categories to transfer products."
                                 : `${moveCount} ${
                                     moveCount === 1 ? "product" : "products"
                                   } in "${fromLabel}" will move to "${toLabel}".`}

@@ -4,6 +4,7 @@ import {
   type DepartmentId,
   type DepartmentRecord,
   type ProductCategoryRecord,
+  type ProductSubcategoryRecord,
 } from "@/data/products";
 import type { createAdminClient } from "@/lib/supabase/admin";
 
@@ -28,26 +29,55 @@ export function buildFallbackDepartments(): DepartmentRecord[] {
   }));
 }
 
+export interface PreloadedProductTaxonomyRef {
+  department?: string | null;
+  category?: string | null;
+  subcategory?: string | null;
+  department_id?: string | null;
+  category_id?: string | null;
+  subcategory_id?: string | null;
+}
+
 export async function loadDepartmentsAndCategories(
-  adminSupabase: AdminSupabase
+  adminSupabase: AdminSupabase,
+  preloadedProducts?: PreloadedProductTaxonomyRef[]
 ): Promise<{
   departments: DepartmentRecord[];
   categories: ProductCategoryRecord[];
+  subcategories: ProductSubcategoryRecord[];
   schemaReady: boolean;
+  subcategorySchemaReady: boolean;
   error: string | null;
 }> {
-  const deptRes = await adminSupabase
-    .from("departments")
-    .select("id, name, slug, sort_order, is_active, created_at")
-    .order("sort_order", { ascending: true })
-    .order("name", { ascending: true });
+  // Run taxonomy reads in parallel to avoid sequential round-trips.
+  const [deptRes, catFullRes, subcatRes] = await Promise.all([
+    adminSupabase
+      .from("departments")
+      .select("id, name, slug, sort_order, is_active, created_at")
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true }),
+    adminSupabase
+      .from("product_categories")
+      .select(
+        "id, department_id, name, slug, department, display_order, sort_order, is_active, created_at"
+      )
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true }),
+    adminSupabase
+      .from("product_subcategories")
+      .select("id, category_id, name, slug, sort_order, is_active, created_at")
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true }),
+  ]);
 
   const schemaReady = !deptRes.error;
   if (deptRes.error && !isMissingSchemaError(deptRes.error.message)) {
     return {
       departments: [],
       categories: [],
+      subcategories: [],
       schemaReady: false,
+      subcategorySchemaReady: false,
       error: deptRes.error.message,
     };
   }
@@ -60,22 +90,35 @@ export async function loadDepartmentsAndCategories(
         is_active: d.is_active !== false,
       }));
 
-  const catQueryCols: string = schemaReady
-    ? "id, department_id, name, slug, department, display_order, sort_order, is_active, created_at"
-    : "id, name, slug, department, display_order, created_at";
-
-  const catRes = await adminSupabase
-    .from("product_categories")
-    .select(catQueryCols)
-    .order(schemaReady ? "sort_order" : "display_order", { ascending: true })
-    .order("name", { ascending: true });
+  let catRes = catFullRes;
+  if (!schemaReady || (catRes.error && isMissingSchemaError(catRes.error.message))) {
+    catRes = await adminSupabase
+      .from("product_categories")
+      .select("id, name, slug, department, display_order, created_at")
+      .order("display_order", { ascending: true })
+      .order("name", { ascending: true }) as typeof catFullRes;
+  }
 
   if (catRes.error) {
     return {
       departments: rawDepartments,
       categories: [],
+      subcategories: [],
       schemaReady,
+      subcategorySchemaReady: false,
       error: catRes.error.message,
+    };
+  }
+
+  const subcategorySchemaReady = !subcatRes.error;
+  if (subcatRes.error && !isMissingSchemaError(subcatRes.error.message)) {
+    return {
+      departments: rawDepartments,
+      categories: [],
+      subcategories: [],
+      schemaReady,
+      subcategorySchemaReady: false,
+      error: subcatRes.error.message,
     };
   }
 
@@ -101,14 +144,36 @@ export async function loadDepartmentsAndCategories(
         is_active: row.is_active === undefined ? true : Boolean(row.is_active),
         created_at:
           typeof row.created_at === "string" ? row.created_at : undefined,
+        subcategoryCount: 0,
         productCount: 0,
       };
     }
   );
 
-  // Count products accurately across >1,000 rows
+  const rawSubcategories: ProductSubcategoryRecord[] = subcategorySchemaReady
+    ? ((subcatRes.data ?? []) as unknown as Record<string, unknown>[]).map(
+        (row) => ({
+          id: String(row.id ?? ""),
+          category_id: String(row.category_id ?? ""),
+          name: String(row.name ?? ""),
+          slug:
+            typeof row.slug === "string" && row.slug
+              ? row.slug
+              : buildCategorySlug(String(row.name ?? "")),
+          sort_order: Number(row.sort_order ?? 0) || 0,
+          is_active:
+            row.is_active === undefined ? true : Boolean(row.is_active),
+          created_at:
+            typeof row.created_at === "string" ? row.created_at : undefined,
+          productCount: 0,
+        })
+      )
+    : [];
+
+  // Count products accurately (reuse preloadedProducts when caller already fetched them)
   const deptCountMap = new Map<string, number>();
   const catCountMap = new Map<string, number>();
+  const subcatCountMap = new Map<string, number>();
   const deptIdBySlug = new Map<string, string>();
   const deptSlugById = new Map<string, string>();
   for (const dept of rawDepartments) {
@@ -116,33 +181,7 @@ export async function loadDepartmentsAndCategories(
     deptSlugById.set(dept.id, dept.slug.toLowerCase());
   }
 
-  const PAGE_SIZE = 1000;
-  const prodSelectCols: string = schemaReady
-    ? "department, category, department_id, category_id"
-    : "department, category";
-
-  for (let offset = 0; ; offset += PAGE_SIZE) {
-    const prodRes = await adminSupabase
-      .from("products")
-      .select(prodSelectCols)
-      .range(offset, offset + PAGE_SIZE - 1);
-
-    if (prodRes.error) {
-      return {
-        departments: rawDepartments,
-        categories: rawCategories,
-        schemaReady,
-        error: prodRes.error.message,
-      };
-    }
-
-    const batch = (prodRes.data ?? []) as unknown as {
-      department?: string | null;
-      category?: string | null;
-      department_id?: string | null;
-      category_id?: string | null;
-    }[];
-
+  const tallyProductBatch = (batch: PreloadedProductTaxonomyRef[]) => {
     for (const prod of batch) {
       const resolvedDeptId =
         (prod.department_id && prod.department_id.trim()) ||
@@ -185,9 +224,47 @@ export async function loadDepartmentsAndCategories(
           // Legacy unassigned fallback count
         }
       }
-    }
 
-    if (batch.length < PAGE_SIZE) break;
+      if (prod.subcategory_id && prod.subcategory_id.trim()) {
+        subcatCountMap.set(
+          prod.subcategory_id,
+          (subcatCountMap.get(prod.subcategory_id) ?? 0) + 1
+        );
+      }
+    }
+  };
+
+  if (preloadedProducts) {
+    tallyProductBatch(preloadedProducts);
+  } else {
+    const PAGE_SIZE = 1000;
+    const prodSelectCols: string = subcategorySchemaReady
+      ? "department, category, subcategory, department_id, category_id, subcategory_id"
+      : schemaReady
+        ? "department, category, department_id, category_id"
+        : "department, category";
+
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      const prodRes = await adminSupabase
+        .from("products")
+        .select(prodSelectCols)
+        .range(offset, offset + PAGE_SIZE - 1);
+
+      if (prodRes.error) {
+        return {
+          departments: rawDepartments,
+          categories: rawCategories,
+          subcategories: rawSubcategories,
+          schemaReady,
+          subcategorySchemaReady,
+          error: prodRes.error.message,
+        };
+      }
+
+      const batch = (prodRes.data ?? []) as unknown as PreloadedProductTaxonomyRef[];
+      tallyProductBatch(batch);
+      if (batch.length < PAGE_SIZE) break;
+    }
   }
 
   const catPerDeptMap = new Map<string, number>();
@@ -200,6 +277,16 @@ export async function loadDepartmentsAndCategories(
     }
   }
 
+  const subcatPerCatMap = new Map<string, number>();
+  for (const sub of rawSubcategories) {
+    if (sub.category_id) {
+      subcatPerCatMap.set(
+        sub.category_id,
+        (subcatPerCatMap.get(sub.category_id) ?? 0) + 1
+      );
+    }
+  }
+
   const departments = rawDepartments.map((d) => ({
     ...d,
     categoryCount: catPerDeptMap.get(d.id) ?? 0,
@@ -208,10 +295,23 @@ export async function loadDepartmentsAndCategories(
 
   const categories = rawCategories.map((c) => ({
     ...c,
+    subcategoryCount: subcatPerCatMap.get(c.id) ?? 0,
     productCount: catCountMap.get(c.id) ?? 0,
   }));
 
-  return { departments, categories, schemaReady, error: null };
+  const subcategories = rawSubcategories.map((s) => ({
+    ...s,
+    productCount: subcatCountMap.get(s.id) ?? 0,
+  }));
+
+  return {
+    departments,
+    categories,
+    subcategories,
+    schemaReady,
+    subcategorySchemaReady,
+    error: null,
+  };
 }
 
 export async function findDepartmentById(
@@ -295,6 +395,47 @@ export async function findCategoryByNameAndDepartment(
   }
 
   return null;
+}
+
+export async function findSubcategoryById(
+  adminSupabase: AdminSupabase,
+  subcategoryId: string
+): Promise<ProductSubcategoryRecord | null> {
+  const clean = subcategoryId.trim();
+  if (!clean) return null;
+  const { data } = await adminSupabase
+    .from("product_subcategories")
+    .select("id, category_id, name, slug, sort_order, is_active, created_at")
+    .eq("id", clean)
+    .maybeSingle();
+  return (data as ProductSubcategoryRecord | null) ?? null;
+}
+
+export async function findSubcategoryByNameAndCategory(
+  adminSupabase: AdminSupabase,
+  subcategoryName: string,
+  categoryId: string
+): Promise<ProductSubcategoryRecord | null> {
+  const clean = subcategoryName.trim();
+  if (!clean || !categoryId) return null;
+
+  const { data } = await adminSupabase
+    .from("product_subcategories")
+    .select("id, category_id, name, slug, sort_order, is_active, created_at")
+    .eq("category_id", categoryId)
+    .eq("name", clean)
+    .limit(1)
+    .maybeSingle();
+  if (data) return data as ProductSubcategoryRecord;
+
+  const slug = buildCategorySlug(clean);
+  const { data: slugMatch } = await adminSupabase
+    .from("product_subcategories")
+    .select("id, category_id, name, slug, sort_order, is_active, created_at")
+    .eq("category_id", categoryId)
+    .eq("slug", slug)
+    .maybeSingle();
+  return (slugMatch as ProductSubcategoryRecord | null) ?? null;
 }
 
 export function legacyScopeFromDepartmentSlug(

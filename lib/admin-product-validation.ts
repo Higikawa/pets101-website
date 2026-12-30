@@ -5,7 +5,7 @@ import {
 } from "@/data/products";
 
 export const ADMIN_PRODUCT_SELECT_COLS =
-  "id, name, department, category, department_id, category_id, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, age_min_unit, age_max_unit, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at";
+  "id, name, department, category, subcategory, department_id, category_id, subcategory_id, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, age_min_unit, age_max_unit, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at";
 
 export const LEGACY_ADMIN_PRODUCT_SELECT_COLS =
   "id, name, department, category, department_id, category_id, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at";

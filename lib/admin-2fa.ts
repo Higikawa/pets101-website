@@ -20,14 +20,79 @@ function getAdmin2faSecret(): string | null {
   return null;
 }
 
-export function createAdmin2faCookieValue(userId: string): string {
+function getAdmin2faCookieOptions(maxAge: number) {
+  return {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge,
+  };
+}
+
+export function getAdmin2faSetCookieOptions() {
+  return getAdmin2faCookieOptions(ADMIN_2FA_TTL_SECONDS);
+}
+
+export function getAdmin2faClearCookieOptions() {
+  return getAdmin2faCookieOptions(0);
+}
+
+/**
+ * Extracts Supabase's login `session_id` from an access token JWT.
+ * Must only be called AFTER `supabase.auth.getUser()` has verified the session.
+ */
+export function extractSessionIdFromAccessToken(
+  accessToken?: string | null
+): string | null {
+  if (!accessToken) return null;
+  const parts = accessToken.split(".");
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const payload = JSON.parse(
+      Buffer.from(parts[1], "base64url").toString("utf8")
+    ) as { session_id?: unknown };
+    if (
+      typeof payload.session_id === "string" &&
+      payload.session_id.trim().length > 0
+    ) {
+      return payload.session_id.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getVerifiedAdminSessionId(
+  supabase: Awaited<ReturnType<typeof createClient>>
+): Promise<string | null> {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  return extractSessionIdFromAccessToken(session?.access_token);
+}
+
+export function createAdmin2faCookieValue(
+  userId: string,
+  sessionId: string
+): string {
   const secret = getAdmin2faSecret();
   if (!secret) {
     throw new Error("ADMIN_2FA_SECRET is not configured.");
   }
+  const cleanUserId = userId.trim();
+  const cleanSessionId = sessionId.trim();
+  if (!cleanUserId || !cleanSessionId) {
+    throw new Error("Both userId and sessionId are required for 2FA cookie.");
+  }
 
   const expiresAtMs = Date.now() + ADMIN_2FA_TTL_SECONDS * 1000;
-  const payload = `${userId}.${expiresAtMs}`;
+  const payload = JSON.stringify({
+    uid: cleanUserId,
+    sid: cleanSessionId,
+    exp: expiresAtMs,
+  });
   const encodedPayload = Buffer.from(payload, "utf8").toString("base64url");
   const signature = crypto
     .createHmac("sha256", secret)
@@ -39,9 +104,10 @@ export function createAdmin2faCookieValue(userId: string): string {
 
 export function verifyAdmin2faCookie(
   cookieValue: string | undefined | null,
-  expectedUserId: string
+  expectedUserId: string,
+  expectedSessionId: string | undefined | null
 ): boolean {
-  if (!cookieValue || !expectedUserId) return false;
+  if (!cookieValue || !expectedUserId || !expectedSessionId) return false;
   const secret = getAdmin2faSecret();
   if (!secret) return false;
 
@@ -63,20 +129,27 @@ export function verifyAdmin2faCookie(
     return false;
   }
 
-  let decoded = "";
+  let parsed: { uid?: unknown; sid?: unknown; exp?: unknown } | null = null;
   try {
-    decoded = Buffer.from(encodedPayload, "base64url").toString("utf8");
+    parsed = JSON.parse(
+      Buffer.from(encodedPayload, "base64url").toString("utf8")
+    ) as { uid?: unknown; sid?: unknown; exp?: unknown };
   } catch {
+    // Rejects legacy unbound cookies or malformed payloads
     return false;
   }
 
-  const lastDot = decoded.lastIndexOf(".");
-  if (lastDot <= 0) return false;
+  if (
+    !parsed ||
+    typeof parsed.uid !== "string" ||
+    typeof parsed.sid !== "string"
+  ) {
+    return false;
+  }
 
-  const userId = decoded.slice(0, lastDot);
-  const expiresAtMs = Number(decoded.slice(lastDot + 1));
-
-  if (userId !== expectedUserId) return false;
+  const expiresAtMs = Number(parsed.exp);
+  if (parsed.uid !== expectedUserId.trim()) return false;
+  if (parsed.sid !== expectedSessionId.trim()) return false;
   if (!Number.isFinite(expiresAtMs) || Date.now() >= expiresAtMs) return false;
 
   return true;
@@ -209,7 +282,8 @@ export async function requireVerifiedAdmin(): Promise<
 
   const cookieStore = await cookies();
   const twoFaCookie = cookieStore.get(ADMIN_2FA_COOKIE_NAME)?.value;
-  if (!verifyAdmin2faCookie(twoFaCookie, user.id)) {
+  const sessionId = await getVerifiedAdminSessionId(supabase);
+  if (!verifyAdmin2faCookie(twoFaCookie, user.id, sessionId)) {
     return {
       ok: false,
       response: NextResponse.json(

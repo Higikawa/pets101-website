@@ -338,6 +338,7 @@ export default function ProductCard({
                     alt={`${product.name} photo ${safePhotoIdx + 1}`}
                     fill
                     loading={aboveFold ? "eager" : "lazy"}
+                    fetchPriority={aboveFold ? "high" : "auto"}
                     sizes="(max-width: 640px) 80vw, (max-width: 1380px) 40vw, 28vw"
                     onError={() =>
                       setFailedPhotoUrls((prev) => ({
@@ -362,6 +363,11 @@ export default function ProductCard({
               <span className="rounded-full bg-muted-surface px-2.5 py-0.5 text-bronze">
                 {product.category}
               </span>
+              {cleanOptionalText(product.subcategory) && (
+                <span className="rounded-full border border-warm-border/80 bg-surface px-2 py-0.5 text-forest">
+                  {cleanOptionalText(product.subcategory)}
+                </span>
+              )}
               <span>{product.unit}</span>
               {ageLabel && (
                 <>

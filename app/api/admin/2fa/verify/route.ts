@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import {
   ADMIN_2FA_COOKIE_NAME,
-  ADMIN_2FA_TTL_SECONDS,
   ADMIN_OTP_MAX_ATTEMPTS,
   createAdmin2faCookieValue,
+  getAdmin2faSetCookieOptions,
+  getVerifiedAdminSessionId,
   hashOtpCode,
   safeHexEquals,
 } from "@/lib/admin-2fa";
@@ -123,15 +124,21 @@ export async function POST(req: Request) {
       .eq("user_id", user.id)
       .is("used_at", null);
 
-    const cookieValue = createAdmin2faCookieValue(user.id);
+    const sessionId = await getVerifiedAdminSessionId(supabase);
+    if (!sessionId) {
+      return NextResponse.json(
+        { error: "Unable to verify active login session. Please log in again." },
+        { status: 401 }
+      );
+    }
+
+    const cookieValue = createAdmin2faCookieValue(user.id, sessionId);
     const response = NextResponse.json({ ok: true });
-    response.cookies.set(ADMIN_2FA_COOKIE_NAME, cookieValue, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      path: "/",
-      maxAge: ADMIN_2FA_TTL_SECONDS,
-    });
+    response.cookies.set(
+      ADMIN_2FA_COOKIE_NAME,
+      cookieValue,
+      getAdmin2faSetCookieOptions()
+    );
 
     return response;
   } catch (err) {

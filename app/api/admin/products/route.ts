@@ -2,6 +2,7 @@ import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 import {
   cleanOptionalText,
+  isSafeImageUrl,
   normalizeColorOptions,
   normalizeImageList,
 } from "@/data/products";
@@ -11,6 +12,8 @@ import {
   findCategoryByNameAndDepartment,
   findDepartmentById,
   findDepartmentBySlug,
+  findSubcategoryById,
+  findSubcategoryByNameAndCategory,
 } from "@/lib/admin-categories";
 import {
   ADMIN_PRODUCT_SELECT_COLS,
@@ -126,7 +129,7 @@ export async function POST(req: Request) {
       return NextResponse.json(
         {
           error:
-            "Please complete all compulsory fields (Name, Department, Subcategory, Price >= 0, Unit, Stock >= 0).",
+            "Please complete all compulsory fields (Name, Department, Category, Price >= 0, Unit, Stock >= 0).",
         },
         { status: 400 }
       );
@@ -159,10 +162,38 @@ export async function POST(req: Request) {
       return NextResponse.json(
         {
           error:
-            "Selected subcategory does not belong to the chosen department. Pick a valid subcategory.",
+            "Selected category does not belong to the chosen department. Pick a valid category.",
         },
         { status: 400 }
       );
+    }
+
+    const subcategoryIdRaw =
+      typeof body.subcategory_id === "string" ? body.subcategory_id.trim() : "";
+    const subcategoryNameRaw =
+      typeof body.subcategory === "string" ? body.subcategory.trim() : "";
+
+    let resolvedSubcatId: string | null = null;
+    let resolvedSubcatName: string | null = null;
+    if (subcategoryIdRaw || subcategoryNameRaw) {
+      const matchedSubcat = subcategoryIdRaw
+        ? await findSubcategoryById(adminSupabase, subcategoryIdRaw)
+        : await findSubcategoryByNameAndCategory(
+            adminSupabase,
+            subcategoryNameRaw,
+            matchedCategory.id
+          );
+      if (!matchedSubcat || matchedSubcat.category_id !== matchedCategory.id) {
+        return NextResponse.json(
+          {
+            error:
+              "Selected subcategory does not belong to the chosen category.",
+          },
+          { status: 400 }
+        );
+      }
+      resolvedSubcatId = matchedSubcat.id;
+      resolvedSubcatName = matchedSubcat.name;
     }
 
     const normalizedStock = Math.max(0, Math.round(stockQuantity));
@@ -184,8 +215,10 @@ export async function POST(req: Request) {
       name,
       department: resolvedDept.slug,
       category: matchedCategory.name,
+      subcategory: resolvedSubcatName,
       department_id: resolvedDept.id,
       category_id: matchedCategory.id,
+      subcategory_id: resolvedSubcatId,
       price: Math.round(price),
       discount_percent: normalizedDiscount,
       unit,
@@ -202,7 +235,14 @@ export async function POST(req: Request) {
     };
 
     for (const key of OPTIONAL_PRODUCT_TEXT_FIELDS) {
-      insertRow[key] = cleanOptionalText(body[key]);
+      const cleanedVal = cleanOptionalText(body[key]);
+      if (key === "image_url" && cleanedVal && !isSafeImageUrl(cleanedVal)) {
+        return NextResponse.json(
+          { error: "Image URL must start with https://, http://, or /." },
+          { status: 400 }
+        );
+      }
+      insertRow[key] = cleanedVal;
     }
 
     const { data, error } = await adminSupabase

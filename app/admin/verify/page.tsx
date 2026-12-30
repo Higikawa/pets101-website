@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import {
   ADMIN_2FA_COOKIE_NAME,
+  getVerifiedAdminSessionId,
   maskEmail,
   verifyAdmin2faCookie,
 } from "@/lib/admin-2fa";
@@ -33,7 +34,8 @@ async function VerifyAdminLoader() {
 
   const cookieStore = await cookies();
   const token = cookieStore.get(ADMIN_2FA_COOKIE_NAME)?.value;
-  if (verifyAdmin2faCookie(token, user.id)) {
+  const sessionId = await getVerifiedAdminSessionId(supabase);
+  if (verifyAdmin2faCookie(token, user.id, sessionId)) {
     redirect("/admin");
   }
 

@@ -21,7 +21,7 @@ export async function PATCH(
     const categoryId = (id ?? "").trim();
     if (!categoryId) {
       return NextResponse.json(
-        { error: "Invalid subcategory ID." },
+        { error: "Invalid category ID." },
         { status: 400 }
       );
     }
@@ -45,7 +45,7 @@ export async function PATCH(
     const existing = await findCategoryById(adminSupabase, categoryId);
     if (!existing) {
       return NextResponse.json(
-        { error: "Subcategory not found." },
+        { error: "Category not found." },
         { status: 404 }
       );
     }
@@ -73,7 +73,7 @@ export async function PATCH(
 
     if ("name" in body && nextName.length < 2) {
       return NextResponse.json(
-        { error: "Subcategory name must be at least 2 characters." },
+        { error: "Category name must be at least 2 characters." },
         { status: 400 }
       );
     }
@@ -81,7 +81,7 @@ export async function PATCH(
     const nextSlug = buildCategorySlug(nextName);
     if (!nextSlug) {
       return NextResponse.json(
-        { error: "Subcategory name must contain letters or numbers." },
+        { error: "Category name must contain letters or numbers." },
         { status: 400 }
       );
     }
@@ -109,7 +109,7 @@ export async function PATCH(
       if (dup) {
         return NextResponse.json(
           {
-            error: `Subcategory "${dup.name}" already exists in ${targetDept.name}.`,
+            error: `Category "${dup.name}" already exists in ${targetDept.name}.`,
           },
           { status: 409 }
         );
@@ -169,7 +169,7 @@ export async function PATCH(
 
     if (updateErr || !updatedCat) {
       return NextResponse.json(
-        { error: updateErr?.message || "Failed to update subcategory." },
+        { error: updateErr?.message || "Failed to update category." },
         { status: updateErr?.code === "23505" ? 409 : 400 }
       );
     }
@@ -199,7 +199,7 @@ export async function PATCH(
           .eq("id", categoryId);
         return NextResponse.json(
           {
-            error: `Failed updating products to renamed subcategory: ${moveErr.message}`,
+            error: `Failed updating products to renamed category: ${moveErr.message}`,
           },
           { status: 500 }
         );
@@ -225,7 +225,7 @@ export async function PATCH(
   } catch (err) {
     console.error("Error in PATCH /api/admin/categories/[id]:", err);
     return NextResponse.json(
-      { error: "Unexpected error updating subcategory." },
+      { error: "Unexpected error updating category." },
       { status: 500 }
     );
   }
@@ -243,7 +243,7 @@ export async function DELETE(
     const categoryId = (id ?? "").trim();
     if (!categoryId) {
       return NextResponse.json(
-        { error: "Invalid subcategory ID." },
+        { error: "Invalid category ID." },
         { status: 400 }
       );
     }
@@ -266,8 +266,24 @@ export async function DELETE(
     const existing = await findCategoryById(adminSupabase, categoryId);
     if (!existing) {
       return NextResponse.json(
-        { error: "Subcategory not found." },
+        { error: "Category not found." },
         { status: 404 }
+      );
+    }
+
+    const { count: childSubcatCount } = await adminSupabase
+      .from("product_subcategories")
+      .select("id", { count: "exact", head: true })
+      .eq("category_id", categoryId);
+
+    if ((childSubcatCount ?? 0) > 0) {
+      return NextResponse.json(
+        {
+          error:
+            "This category still contains nested subcategories. Move or delete those subcategories first.",
+          subcategoryCount: childSubcatCount,
+        },
+        { status: 409 }
       );
     }
 
@@ -307,7 +323,7 @@ export async function DELETE(
         return NextResponse.json(
           {
             error:
-              "Subcategory still has products. Choose a target subcategory to transfer them first.",
+              "Category still has products. Choose a target category to transfer them first.",
             productCount,
           },
           { status: 409 }
@@ -319,7 +335,7 @@ export async function DELETE(
         : null;
       if (!targetDept) {
         return NextResponse.json(
-          { error: "Target subcategory's parent department not found." },
+          { error: "Target category's parent department not found." },
           { status: 400 }
         );
       }
@@ -329,6 +345,8 @@ export async function DELETE(
         .update({
           category_id: targetCat.id,
           category: targetCat.name,
+          subcategory_id: null,
+          subcategory: null,
           department_id: targetDept.id,
           department: targetDept.slug,
         })
@@ -373,7 +391,7 @@ export async function DELETE(
   } catch (err) {
     console.error("Error in DELETE /api/admin/categories/[id]:", err);
     return NextResponse.json(
-      { error: "Unexpected error deleting subcategory." },
+      { error: "Unexpected error deleting category." },
       { status: 500 }
     );
   }

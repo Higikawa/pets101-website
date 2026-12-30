@@ -604,6 +604,11 @@ export default function ProductDetailModal({
             <span className="rounded-full bg-muted-surface px-3 py-1 font-medium text-bronze">
               {product.category}
             </span>
+            {cleanOptionalText(product.subcategory) && (
+              <span className="rounded-full border border-warm-border/80 bg-canvas px-2.5 py-1 font-medium text-forest">
+                {cleanOptionalText(product.subcategory)}
+              </span>
+            )}
             <span>{product.unit}</span>
             {ageLabel && (
               <>

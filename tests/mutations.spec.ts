@@ -141,8 +141,10 @@ test.describe.serial("Authenticated Mutation & Paid-Checkout Readiness Suite", (
     await expect(addBtn).toBeVisible();
     await addBtn.click();
 
-    const cartSidebar = page.locator("aside#cart-sidebar");
-    await cartSidebar
+    await page.getByTestId("floating-cart-trigger").click();
+    const cartPanel = page.locator("#cart-floating-panel");
+    await expect(cartPanel).toBeVisible();
+    await cartPanel
       .getByRole("button", { name: "Proceed to Checkout" })
       .click();
 

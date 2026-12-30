@@ -78,38 +78,37 @@ test.describe("Public Storefront & UI Regression Suite", () => {
     ).toBeVisible();
   });
 
-  test("store filtering, sorting, swatches, quick-view modal, stock guards, and cart modal scroll lock", async ({
+  test("store filtering, swatches, quick-view modal, stock guards, and floating cart guest checkout", async ({
     page,
     isMobile,
   }) => {
     await page.goto("/store");
     await expect(page.locator("article").first()).toBeVisible();
 
-    // Department filtering
-    await page.getByRole("button", { name: "Cats", exact: true }).click();
-    await expect(page).toHaveURL(/dept=cats/);
+    // 3-tier sidebar department & category filtering
+    if (isMobile) {
+      await page.getByRole("button", { name: /Filter & Search/i }).click();
+    }
+    await page.getByRole("link", { name: "Cats", exact: true }).click();
+    await expect(page).toHaveURL(/department=cats/);
     await expect(
       page.getByRole("heading", { name: "Cats", exact: true })
     ).toBeVisible();
 
-    await page.getByRole("button", { name: "Dogs", exact: true }).click();
-    await expect(page).toHaveURL(/dept=dogs/);
-
-    // Sorting (New Arrivals and Price: Low to High)
     if (isMobile) {
-      const filtersToggle = page.getByRole("button", { name: /Filters/i });
-      if ((await filtersToggle.getAttribute("aria-expanded")) !== "true") {
-        await filtersToggle.click();
-      }
+      await page.getByRole("button", { name: /Filter & Search/i }).click();
     }
+    await page.getByRole("link", { name: "Dogs", exact: true }).click();
+    await expect(page).toHaveURL(/department=dogs/);
 
-    const sortSelect = page.locator("#store-sort");
-    await expect(sortSelect).toBeVisible();
-    await sortSelect.selectOption("price-asc");
-    await expect(page).toHaveURL(/sort=price-asc/);
-
-    await sortSelect.selectOption("new");
-    await expect(page).toHaveURL(/sort=new/);
+    if (isMobile) {
+      await page.getByRole("button", { name: /Filter & Search/i }).click();
+    }
+    await page
+      .getByRole("link", { name: "Accessories", exact: true })
+      .first()
+      .click();
+    await expect(page).toHaveURL(/category=accessories/);
 
     // Out-of-stock buttons remain disabled when any out-of-stock items exist
     const outOfStockBtns = page.locator("article button:disabled", {
@@ -170,7 +169,7 @@ test.describe("Public Storefront & UI Regression Suite", () => {
     );
     expect(overflowAfterQuickView).not.toBe("hidden");
 
-    // Add an in-stock product to Cart and test CartPanel + Checkout modal scroll lock
+    // Add an in-stock product to Cart and test Floating CartPanel -> guest login redirect
     const enabledAddButton = page
       .locator("article button:not(:disabled)", { hasText: "Add to Cart" })
       .first();
@@ -181,47 +180,18 @@ test.describe("Public Storefront & UI Regression Suite", () => {
       const viewCartBtn = page.getByRole("button", { name: "View Cart" });
       await expect(viewCartBtn).toBeVisible();
       await viewCartBtn.click();
-
-      const drawer = page.locator("aside#cart-drawer");
-      await expect(drawer).toBeVisible();
-      const drawerOverflow = await page.evaluate(
-        () => document.body.style.overflow
-      );
-      expect(drawerOverflow).toBe("hidden");
-
-      await drawer.getByRole("button", { name: "Proceed to Checkout" }).click();
     } else {
-      const sidebar = page.locator("aside#cart-sidebar");
-      await expect(sidebar).toBeVisible();
-      await sidebar.getByRole("button", { name: "Proceed to Checkout" }).click();
+      const floatingTrigger = page.getByTestId("floating-cart-trigger");
+      await expect(floatingTrigger).toBeVisible();
+      await floatingTrigger.click();
     }
 
-    const closeCheckoutBtn = page.getByRole("button", {
-      name: "Close checkout",
+    const proceedBtn = page.getByRole("button", {
+      name: "Proceed to Checkout",
     });
-    await expect(closeCheckoutBtn).toBeVisible();
-
-    const checkoutLock = await page.evaluate(() => {
-      const bodyOverflow = document.body.style.overflow;
-      const header = document.querySelector("header");
-      const modals = Array.from(
-        document.querySelectorAll("body > div.fixed.inset-0")
-      );
-      const topOverlay = modals[modals.length - 1];
-      const overlayZ = topOverlay
-        ? Number(window.getComputedStyle(topOverlay).zIndex || 0)
-        : 0;
-      const headerZ = header
-        ? Number(window.getComputedStyle(header).zIndex || 0)
-        : 0;
-      return { bodyOverflow, overlayZ, headerZ };
-    });
-
-    expect(checkoutLock.bodyOverflow).toBe("hidden");
-    expect(checkoutLock.overlayZ).toBeGreaterThan(checkoutLock.headerZ);
-
-    await closeCheckoutBtn.click();
-    await expect(closeCheckoutBtn).toHaveCount(0);
+    await expect(proceedBtn).toBeVisible();
+    await proceedBtn.click();
+    await expect(page).toHaveURL(/\/login\?next=.*checkout/);
   });
 
   test("recommendation finder produces live recommendations with zero errors", async ({

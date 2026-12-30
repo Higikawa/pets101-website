@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import {
   ADMIN_2FA_COOKIE_NAME,
+  getVerifiedAdminSessionId,
   verifyAdmin2faCookie,
 } from "@/lib/admin-2fa";
 import { loadDepartmentsAndCategories } from "@/lib/admin-categories";
@@ -84,19 +85,30 @@ async function AdminDataLoader() {
 
   const cookieStore = await cookies();
   const twoFaCookie = cookieStore.get(ADMIN_2FA_COOKIE_NAME)?.value;
-  if (!verifyAdmin2faCookie(twoFaCookie, user.id)) {
+  const sessionId = await getVerifiedAdminSessionId(supabase);
+  if (!verifyAdmin2faCookie(twoFaCookie, user.id, sessionId)) {
     redirect("/admin/verify");
   }
 
   const adminSupabase = createAdminClient();
+  const prodColsFull: string =
+    "id, name, department, category, subcategory, department_id, category_id, subcategory_id, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, age_min_unit, age_max_unit, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at";
+  const prodColsLegacy: string =
+    "id, name, department, category, department_id, category_id, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at";
+
+  // Fetch products in parallel with other admin tables, then compute taxonomy
+  // counts from the already-loaded products to avoid scanning `products` twice.
   const [
-    taxonomyRes,
+    initialProductsRes,
     internalCodesRes,
     profilesRes,
     adminsRes,
     ordersRes,
   ] = await Promise.all([
-    loadDepartmentsAndCategories(adminSupabase),
+    adminSupabase
+      .from("products")
+      .select(prodColsFull)
+      .order("created_at", { ascending: false }),
     adminSupabase
       .from("product_internal_codes")
       .select("product_id, product_code"),
@@ -115,19 +127,7 @@ async function AdminDataLoader() {
       .order("created_at", { ascending: false }),
   ]);
 
-  const prodColsWithAge: string = taxonomyRes.schemaReady
-    ? "id, name, department, category, department_id, category_id, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, age_min_unit, age_max_unit, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at"
-    : "id, name, department, category, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, age_min_unit, age_max_unit, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at";
-
-  const prodColsLegacyAge: string = taxonomyRes.schemaReady
-    ? "id, name, department, category, department_id, category_id, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at"
-    : "id, name, department, category, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at";
-
-  let productsRes = await adminSupabase
-    .from("products")
-    .select(prodColsWithAge)
-    .order("created_at", { ascending: false });
-
+  let productsRes = initialProductsRes;
   if (
     productsRes.error &&
     (productsRes.error.message.toLowerCase().includes("does not exist") ||
@@ -135,9 +135,15 @@ async function AdminDataLoader() {
   ) {
     productsRes = await adminSupabase
       .from("products")
-      .select(prodColsLegacyAge)
+      .select(prodColsLegacy)
       .order("created_at", { ascending: false });
   }
+
+  const rawProductsList = (productsRes.data as unknown as DbProductRow[]) ?? [];
+  const taxonomyRes = await loadDepartmentsAndCategories(
+    adminSupabase,
+    rawProductsList
+  );
 
   if (productsRes.error) {
     console.error("Admin products load error:", productsRes.error);
@@ -170,9 +176,7 @@ async function AdminDataLoader() {
     }
   }
 
-  const mergedProducts: DbProductRow[] = (
-    ((productsRes.data as unknown as DbProductRow[]) ?? [])
-  ).map((prod) => ({
+  const mergedProducts: DbProductRow[] = rawProductsList.map((prod) => ({
     ...prod,
     product_code: codeMap.get(prod.id) ?? "",
   }));
@@ -257,7 +261,9 @@ async function AdminDataLoader() {
       initialOrders={initialOrders}
       initialDepartments={taxonomyRes.departments}
       initialCategories={taxonomyRes.categories}
+      initialSubcategories={taxonomyRes.subcategories}
       schemaReady={taxonomyRes.schemaReady}
+      subcategorySchemaReady={taxonomyRes.subcategorySchemaReady}
       adminEmail={user.email ?? ""}
       initialLoadError={loadErrors.length > 0 ? loadErrors.join(" · ") : null}
     />

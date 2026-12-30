@@ -27,6 +27,7 @@ import type {
   DepartmentRecord,
   Product,
   ProductCategoryRecord,
+  ProductSubcategoryRecord,
 } from "@/data/products";
 import ProductCard from "@/components/ProductCard";
 import CartPanel from "@/components/CartPanel";
@@ -36,13 +37,16 @@ interface StoreClientProps {
   initialProducts: Product[];
   departments: DepartmentRecord[];
   categories: ProductCategoryRecord[];
+  subcategories: ProductSubcategoryRecord[];
   totalCount: number;
   currentPage: number;
   totalPages: number;
   pageSize: number;
   selectedDepartmentSlug: string;
+  selectedCategorySlug: string;
   selectedSubcategorySlug: string;
   selectedDepartmentName: string | null;
+  selectedCategoryName: string | null;
   selectedSubcategoryName: string | null;
   searchQuery: string;
   catalogError?: string | null;
@@ -52,12 +56,14 @@ const subscribeNoop = () => () => {};
 
 function buildStoreHref(params: {
   department?: string;
+  category?: string;
   subcategory?: string;
   q?: string;
   page?: number;
 }): string {
   const qs = new URLSearchParams();
   if (params.department) qs.set("department", params.department);
+  if (params.category) qs.set("category", params.category);
   if (params.subcategory) qs.set("subcategory", params.subcategory);
   if (params.q) qs.set("q", params.q);
   if (params.page && params.page > 1) qs.set("page", String(params.page));
@@ -95,13 +101,16 @@ export default function StoreClient({
   initialProducts,
   departments,
   categories,
+  subcategories,
   totalCount,
   currentPage,
   totalPages,
   pageSize,
   selectedDepartmentSlug,
+  selectedCategorySlug,
   selectedSubcategorySlug,
   selectedDepartmentName,
+  selectedCategoryName,
   selectedSubcategoryName,
   searchQuery,
   catalogError = null,
@@ -128,6 +137,19 @@ export default function StoreClient({
     }
     return initial;
   });
+  const [expandedCatIds, setExpandedCatIds] = useState<Record<string, boolean>>(
+    () => {
+      const initial: Record<string, boolean> = {};
+      if (selectedCategorySlug) {
+        for (const cat of categories) {
+          if (cat.slug.toLowerCase() === selectedCategorySlug.toLowerCase()) {
+            initial[cat.id] = true;
+          }
+        }
+      }
+      return initial;
+    }
+  );
 
   const lastNavigatedSearchRef = useRef(searchQuery.trim());
   useEffect(() => {
@@ -144,6 +166,7 @@ export default function StoreClient({
       router.push(
         buildStoreHref({
           department: selectedDepartmentSlug,
+          category: selectedCategorySlug,
           subcategory: selectedSubcategorySlug,
           q: trimmed,
           page: 1,
@@ -156,6 +179,7 @@ export default function StoreClient({
   }, [
     searchInput,
     selectedDepartmentSlug,
+    selectedCategorySlug,
     selectedSubcategorySlug,
     router,
   ]);
@@ -197,7 +221,18 @@ export default function StoreClient({
     return map;
   }, [categories]);
 
-  const directSubcategoryOptions = useMemo(() => {
+  const subcategoriesByCatId = useMemo(() => {
+    const map = new Map<string, ProductSubcategoryRecord[]>();
+    for (const sub of subcategories) {
+      if (!sub.category_id) continue;
+      const list = map.get(sub.category_id) ?? [];
+      list.push(sub);
+      map.set(sub.category_id, list);
+    }
+    return map;
+  }, [subcategories]);
+
+  const directCategoryOptions = useMemo(() => {
     const seenSlug = new Map<string, ProductCategoryRecord>();
     for (const cat of categories) {
       const key = cat.slug.toLowerCase();
@@ -222,6 +257,7 @@ export default function StoreClient({
     router.push(
       buildStoreHref({
         department: selectedDepartmentSlug,
+        category: selectedCategorySlug,
         subcategory: selectedSubcategorySlug,
         q: trimmed,
         page: 1,
@@ -236,8 +272,16 @@ export default function StoreClient({
     }));
   };
 
+  const toggleCategoryExpand = (catId: string) => {
+    setExpandedCatIds((prev) => ({
+      ...prev,
+      [catId]: !prev[catId],
+    }));
+  };
+
   const activeFilterCount =
     (selectedDepartmentSlug ? 1 : 0) +
+    (selectedCategorySlug ? 1 : 0) +
     (selectedSubcategorySlug ? 1 : 0) +
     (searchQuery.trim() !== "" ? 1 : 0);
 
@@ -253,11 +297,13 @@ export default function StoreClient({
     [currentPage, totalPages]
   );
 
-  const headingLabel = selectedSubcategoryName
-    ? selectedDepartmentName
-      ? `${selectedDepartmentName} · ${selectedSubcategoryName}`
-      : selectedSubcategoryName
-    : selectedDepartmentName || "All Products";
+  const headingParts = [
+    selectedDepartmentName,
+    selectedCategoryName,
+    selectedSubcategoryName,
+  ].filter(Boolean);
+  const headingLabel =
+    headingParts.length > 0 ? headingParts.join(" · ") : "All Products";
 
   const renderFilterControls = (isDrawer: boolean) => (
     <div className="space-y-5">
@@ -305,7 +351,9 @@ export default function StoreClient({
             if (isDrawer) setMobileDrawerOpen(false);
           }}
           className={`mt-2.5 flex items-center justify-between rounded-2xl px-3.5 py-2.5 text-sm font-semibold transition ${
-            !selectedDepartmentSlug && !selectedSubcategorySlug
+            !selectedDepartmentSlug &&
+            !selectedCategorySlug &&
+            !selectedSubcategorySlug
               ? "bg-forest text-white shadow-xs"
               : "border border-warm-border bg-canvas text-ink hover:border-forest/35"
           }`}
@@ -314,16 +362,18 @@ export default function StoreClient({
             <Layers className="h-4 w-4" />
             All Products
           </span>
-          {!selectedDepartmentSlug && !selectedSubcategorySlug && (
-            <span className="text-[11px] opacity-85">{totalCount}</span>
-          )}
+          {!selectedDepartmentSlug &&
+            !selectedCategorySlug &&
+            !selectedSubcategorySlug && (
+              <span className="text-[11px] opacity-85">{totalCount}</span>
+            )}
         </Link>
       </div>
 
-      {/* 2-Tier Department -> Subcategory Accordion */}
+      {/* 3-Tier Department -> Category -> Subcategory Accordion */}
       <div className="border-t border-warm-border/70 pt-4">
         <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-bronze">
-          Departments &amp; Subcategories
+          Departments &amp; Categories
         </p>
 
         <div className="mt-2.5 space-y-2">
@@ -347,6 +397,7 @@ export default function StoreClient({
                   <Link
                     href={buildStoreHref({
                       department: dept.slug,
+                      category: "",
                       subcategory: "",
                       q: searchQuery.trim(),
                       page: 1,
@@ -361,7 +412,9 @@ export default function StoreClient({
                       if (isDrawer) setMobileDrawerOpen(false);
                     }}
                     className={`flex-1 truncate py-0.5 text-sm font-semibold transition ${
-                      isDeptActive && !selectedSubcategorySlug
+                      isDeptActive &&
+                      !selectedCategorySlug &&
+                      !selectedSubcategorySlug
                         ? "text-forest"
                         : "text-ink hover:text-forest"
                     }`}
@@ -373,7 +426,7 @@ export default function StoreClient({
                     <button
                       type="button"
                       aria-expanded={isExpanded}
-                      aria-label={`Toggle ${dept.name} subcategories`}
+                      aria-label={`Toggle ${dept.name} categories`}
                       onClick={() => toggleDepartmentExpand(dept.slug)}
                       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-stone-ink transition hover:bg-surface hover:text-ink"
                     >
@@ -389,33 +442,99 @@ export default function StoreClient({
                 {isExpanded && deptCats.length > 0 && (
                   <div className="space-y-1 border-t border-warm-border/60 bg-surface/65 px-2.5 py-2">
                     {deptCats.map((cat) => {
-                      const isSubActive =
+                      const catSubcats = subcategoriesByCatId.get(cat.id) ?? [];
+                      const isCatActive =
                         isDeptActive &&
-                        selectedSubcategorySlug.toLowerCase() ===
+                        selectedCategorySlug.toLowerCase() ===
                           cat.slug.toLowerCase();
+                      const isCatExpanded =
+                        Boolean(expandedCatIds[cat.id]) || isCatActive;
 
                       return (
-                        <Link
-                          key={cat.id}
-                          href={buildStoreHref({
-                            department: dept.slug,
-                            subcategory: cat.slug,
-                            q: searchQuery.trim(),
-                            page: 1,
-                          })}
-                          scroll={false}
-                          onClick={() => {
-                            scrollToStoreTop();
-                            if (isDrawer) setMobileDrawerOpen(false);
-                          }}
-                          className={`block rounded-xl px-3 py-1.5 text-xs font-medium transition ${
-                            isSubActive
-                              ? "bg-forest font-semibold text-white shadow-xs"
-                              : "text-stone-ink hover:bg-muted-surface hover:text-ink"
-                          }`}
-                        >
-                          {cat.name}
-                        </Link>
+                        <div key={cat.id} className="space-y-0.5">
+                          <div className="flex items-center gap-1">
+                            <Link
+                              href={buildStoreHref({
+                                department: dept.slug,
+                                category: cat.slug,
+                                subcategory: "",
+                                q: searchQuery.trim(),
+                                page: 1,
+                              })}
+                              scroll={false}
+                              onClick={() => {
+                                if (catSubcats.length > 0) {
+                                  setExpandedCatIds((prev) => ({
+                                    ...prev,
+                                    [cat.id]: true,
+                                  }));
+                                }
+                                scrollToStoreTop();
+                                if (isDrawer) setMobileDrawerOpen(false);
+                              }}
+                              className={`flex-1 truncate rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+                                isCatActive && !selectedSubcategorySlug
+                                  ? "bg-forest font-semibold text-white shadow-xs"
+                                  : isCatActive
+                                    ? "bg-forest/12 font-semibold text-forest"
+                                    : "text-stone-ink hover:bg-muted-surface hover:text-ink"
+                              }`}
+                            >
+                              {cat.name}
+                            </Link>
+
+                            {catSubcats.length > 0 && (
+                              <button
+                                type="button"
+                                aria-expanded={isCatExpanded}
+                                aria-label={`Toggle ${cat.name} subcategories`}
+                                onClick={() => toggleCategoryExpand(cat.id)}
+                                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-stone-ink transition hover:bg-muted-surface hover:text-ink"
+                              >
+                                <ChevronDown
+                                  className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                                    isCatExpanded ? "rotate-180" : ""
+                                  }`}
+                                />
+                              </button>
+                            )}
+                          </div>
+
+                          {isCatExpanded && catSubcats.length > 0 && (
+                            <div className="ml-3 space-y-0.5 border-l border-warm-border/80 pl-2.5 pt-0.5">
+                              {catSubcats.map((sub) => {
+                                const isSubActive =
+                                  isCatActive &&
+                                  selectedSubcategorySlug.toLowerCase() ===
+                                    sub.slug.toLowerCase();
+                                return (
+                                  <Link
+                                    key={sub.id}
+                                    href={buildStoreHref({
+                                      department: dept.slug,
+                                      category: cat.slug,
+                                      subcategory: sub.slug,
+                                      q: searchQuery.trim(),
+                                      page: 1,
+                                    })}
+                                    scroll={false}
+                                    onClick={() => {
+                                      scrollToStoreTop();
+                                      if (isDrawer) setMobileDrawerOpen(false);
+                                    }}
+                                    className={`block truncate rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                                      isSubActive
+                                        ? "bg-forest font-semibold text-white shadow-2xs"
+                                        : "text-stone-ink hover:bg-muted-surface hover:text-ink"
+                                    }`}
+                                  >
+                                    {sub.name}
+                                  </Link>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
@@ -426,24 +545,25 @@ export default function StoreClient({
         </div>
       </div>
 
-      {/* Direct Subcategory Shortcuts */}
-      {directSubcategoryOptions.length > 0 && (
+      {/* Direct Category Shortcuts */}
+      {directCategoryOptions.length > 0 && (
         <div className="border-t border-warm-border/70 pt-4">
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-bronze">
-            Quick Subcategories
+            Quick Categories
           </p>
           <div className="mt-2.5 flex flex-wrap gap-1.5">
-            {directSubcategoryOptions.map((cat) => {
+            {directCategoryOptions.map((cat) => {
               const isDirectActive =
                 !selectedDepartmentSlug &&
-                selectedSubcategorySlug.toLowerCase() === cat.slug.toLowerCase();
+                selectedCategorySlug.toLowerCase() === cat.slug.toLowerCase();
 
               return (
                 <Link
                   key={`quick-${cat.slug}`}
                   href={buildStoreHref({
                     department: "",
-                    subcategory: cat.slug,
+                    category: cat.slug,
+                    subcategory: "",
                     q: searchQuery.trim(),
                     page: 1,
                   })}
@@ -557,6 +677,7 @@ export default function StoreClient({
                 <Link
                   href={buildStoreHref({
                     department: "",
+                    category: "",
                     subcategory: "",
                     q: searchQuery.trim(),
                     page: 1,
@@ -572,10 +693,11 @@ export default function StoreClient({
                 </Link>
               )}
 
-              {selectedSubcategorySlug && (
+              {selectedCategorySlug && (
                 <Link
                   href={buildStoreHref({
                     department: selectedDepartmentSlug,
+                    category: "",
                     subcategory: "",
                     q: searchQuery.trim(),
                     page: 1,
@@ -583,6 +705,26 @@ export default function StoreClient({
                   scroll={false}
                   onClick={scrollToStoreTop}
                   className="inline-flex items-center gap-1.5 rounded-full border border-bronze/35 bg-surface px-3 py-1 text-xs font-semibold text-bronze transition hover:bg-muted-surface"
+                >
+                  <span>
+                    Category: {selectedCategoryName || selectedCategorySlug}
+                  </span>
+                  <X className="h-3.5 w-3.5" />
+                </Link>
+              )}
+
+              {selectedSubcategorySlug && (
+                <Link
+                  href={buildStoreHref({
+                    department: selectedDepartmentSlug,
+                    category: selectedCategorySlug,
+                    subcategory: "",
+                    q: searchQuery.trim(),
+                    page: 1,
+                  })}
+                  scroll={false}
+                  onClick={scrollToStoreTop}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-forest/30 bg-canvas px-3 py-1 text-xs font-semibold text-forest transition hover:bg-muted-surface"
                 >
                   <span>
                     Subcategory:{" "}
@@ -596,6 +738,7 @@ export default function StoreClient({
                 <Link
                   href={buildStoreHref({
                     department: selectedDepartmentSlug,
+                    category: selectedCategorySlug,
                     subcategory: selectedSubcategorySlug,
                     q: "",
                     page: 1,
@@ -699,6 +842,7 @@ export default function StoreClient({
                   <Link
                     href={buildStoreHref({
                       department: selectedDepartmentSlug,
+                      category: selectedCategorySlug,
                       subcategory: selectedSubcategorySlug,
                       q: searchQuery.trim(),
                       page: currentPage - 1,
@@ -745,6 +889,7 @@ export default function StoreClient({
                       key={entry}
                       href={buildStoreHref({
                         department: selectedDepartmentSlug,
+                        category: selectedCategorySlug,
                         subcategory: selectedSubcategorySlug,
                         q: searchQuery.trim(),
                         page: entry,
@@ -761,6 +906,7 @@ export default function StoreClient({
                   <Link
                     href={buildStoreHref({
                       department: selectedDepartmentSlug,
+                      category: selectedCategorySlug,
                       subcategory: selectedSubcategorySlug,
                       q: searchQuery.trim(),
                       page: currentPage + 1,

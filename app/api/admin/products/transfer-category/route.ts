@@ -5,6 +5,7 @@ import {
   findCategoryById,
   findCategoryByNameAndDepartment,
   findDepartmentById,
+  findSubcategoryById,
 } from "@/lib/admin-categories";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -20,6 +21,7 @@ export async function POST(req: Request) {
       productIds?: unknown;
       toCategoryId?: unknown;
       toCategory?: unknown;
+      toSubcategoryId?: unknown;
     } | null;
 
     if (!body) {
@@ -37,7 +39,7 @@ export async function POST(req: Request) {
 
     if (!toCatIdRaw && !toCatLegacyRaw) {
       return NextResponse.json(
-        { error: "Please select a destination subcategory." },
+        { error: "Please select a destination category." },
         { status: 400 }
       );
     }
@@ -49,7 +51,7 @@ export async function POST(req: Request) {
 
     if (!targetCategory || !targetCategory.department_id) {
       return NextResponse.json(
-        { error: "Destination subcategory does not exist." },
+        { error: "Destination category does not exist." },
         { status: 400 }
       );
     }
@@ -65,9 +67,32 @@ export async function POST(req: Request) {
       );
     }
 
+    const toSubcatIdRaw =
+      typeof body.toSubcategoryId === "string"
+        ? body.toSubcategoryId.trim()
+        : "";
+    let resolvedSubcatId: string | null = null;
+    let resolvedSubcatName: string | null = null;
+    if (toSubcatIdRaw) {
+      const targetSub = await findSubcategoryById(adminSupabase, toSubcatIdRaw);
+      if (!targetSub || targetSub.category_id !== targetCategory.id) {
+        return NextResponse.json(
+          {
+            error:
+              "Destination subcategory does not belong to the chosen category.",
+          },
+          { status: 400 }
+        );
+      }
+      resolvedSubcatId = targetSub.id;
+      resolvedSubcatName = targetSub.name;
+    }
+
     const transferUpdate = {
       category_id: targetCategory.id,
       category: targetCategory.name,
+      subcategory_id: resolvedSubcatId,
+      subcategory: resolvedSubcatName,
       department_id: targetDept.id,
       department: targetDept.slug,
     };
@@ -82,7 +107,7 @@ export async function POST(req: Request) {
 
       if (!fromCatIdRaw && !fromCatLegacyRaw) {
         return NextResponse.json(
-          { error: "Please select a source subcategory." },
+          { error: "Please select a source category." },
           { status: 400 }
         );
       }
@@ -90,7 +115,7 @@ export async function POST(req: Request) {
       if (fromCatIdRaw) {
         if (fromCatIdRaw === targetCategory.id) {
           return NextResponse.json(
-            { error: "Source and destination subcategories must be different." },
+            { error: "Source and destination categories must be different." },
             { status: 400 }
           );
         }
@@ -118,6 +143,8 @@ export async function POST(req: Request) {
           fromCategoryId: fromCatIdRaw,
           toCategoryId: targetCategory.id,
           toCategory: targetCategory.name,
+          toSubcategoryId: resolvedSubcatId,
+          toSubcategory: resolvedSubcatName,
           toDepartmentId: targetDept.id,
           toDepartmentSlug: targetDept.slug,
           updatedCount: Array.isArray(updatedRows) ? updatedRows.length : 0,
@@ -128,7 +155,7 @@ export async function POST(req: Request) {
         fromCatLegacyRaw.toLowerCase() === targetCategory.name.toLowerCase()
       ) {
         return NextResponse.json(
-          { error: "Source and destination subcategories must be different." },
+          { error: "Source and destination categories must be different." },
           { status: 400 }
         );
       }
@@ -156,6 +183,8 @@ export async function POST(req: Request) {
         fromCategory: fromCatLegacyRaw,
         toCategoryId: targetCategory.id,
         toCategory: targetCategory.name,
+        toSubcategoryId: resolvedSubcatId,
+        toSubcategory: resolvedSubcatName,
         toDepartmentId: targetDept.id,
         toDepartmentSlug: targetDept.slug,
         updatedCount: Array.isArray(updatedRows) ? updatedRows.length : 0,
@@ -203,6 +232,8 @@ export async function POST(req: Request) {
         mode: "selected",
         toCategoryId: targetCategory.id,
         toCategory: targetCategory.name,
+        toSubcategoryId: resolvedSubcatId,
+        toSubcategory: resolvedSubcatName,
         toDepartmentId: targetDept.id,
         toDepartmentSlug: targetDept.slug,
         updatedCount: Array.isArray(updatedRows) ? updatedRows.length : 0,

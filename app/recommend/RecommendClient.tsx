@@ -22,6 +22,7 @@ import {
   Store,
 } from "lucide-react";
 import {
+  buildCategorySlug,
   cleanOptionalText,
   getCategoriesForStoreDepartment,
   getEffectivePrice,
@@ -804,7 +805,7 @@ export default function RecommendClient({
                       key={cat}
                       href={`/store?department=${encodeURIComponent(
                         activeRecipientDept
-                      )}&subcategory=${encodeURIComponent(cat)}`}
+                      )}&category=${encodeURIComponent(buildCategorySlug(cat))}`}
                       className="rounded-full border border-warm-border bg-canvas px-3 py-1 text-xs font-medium text-ink transition hover:border-forest/40 hover:text-forest"
                     >
                       {cat}

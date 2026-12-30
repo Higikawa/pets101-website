@@ -225,7 +225,7 @@ export async function DELETE(
         return NextResponse.json(
           {
             error:
-              "Department still contains subcategories or products. Select a target department to transfer them first.",
+              "Department still contains categories or products. Select a target department to transfer them first.",
             categoryCount: srcCategories.length,
             productCount,
           },
@@ -268,6 +268,79 @@ export async function DELETE(
       for (const srcCat of srcCategories) {
         const collision = targetCatsBySlug.get(srcCat.slug.toLowerCase());
         if (collision) {
+          // Migrate or merge any nested tier-3 subcategories before deleting srcCat
+          const [srcSubRes, tgtSubRes] = await Promise.all([
+            adminSupabase
+              .from("product_subcategories")
+              .select("id, name, slug")
+              .eq("category_id", srcCat.id),
+            adminSupabase
+              .from("product_subcategories")
+              .select("id, name, slug")
+              .eq("category_id", collision.id),
+          ]);
+
+          const srcSubs = (srcSubRes.data ?? []) as {
+            id: string;
+            name: string;
+            slug: string;
+          }[];
+          const tgtSubBySlug = new Map<
+            string,
+            { id: string; name: string; slug: string }
+          >();
+          for (const ts of (tgtSubRes.data ?? []) as {
+            id: string;
+            name: string;
+            slug: string;
+          }[]) {
+            tgtSubBySlug.set(ts.slug.toLowerCase(), ts);
+          }
+
+          for (const sSub of srcSubs) {
+            const subCollision = tgtSubBySlug.get(sSub.slug.toLowerCase());
+            if (subCollision) {
+              const { error: moveSubProdErr } = await adminSupabase
+                .from("products")
+                .update({
+                  department_id: targetDept.id,
+                  department: targetDept.slug,
+                  category_id: collision.id,
+                  category: collision.name,
+                  subcategory_id: subCollision.id,
+                  subcategory: subCollision.name,
+                })
+                .eq("subcategory_id", sSub.id);
+              if (moveSubProdErr) {
+                return NextResponse.json(
+                  { error: `Failed merging subcategory products: ${moveSubProdErr.message}` },
+                  { status: 500 }
+                );
+              }
+              const { error: delDupSubErr } = await adminSupabase
+                .from("product_subcategories")
+                .delete()
+                .eq("id", sSub.id);
+              if (delDupSubErr) {
+                return NextResponse.json(
+                  { error: `Failed removing duplicate subcategory: ${delDupSubErr.message}` },
+                  { status: 500 }
+                );
+              }
+            } else {
+              const { error: moveSubErr } = await adminSupabase
+                .from("product_subcategories")
+                .update({ category_id: collision.id })
+                .eq("id", sSub.id);
+              if (moveSubErr) {
+                return NextResponse.json(
+                  { error: `Failed moving subcategory: ${moveSubErr.message}` },
+                  { status: 500 }
+                );
+              }
+            }
+          }
+
           const { error: moveProdErr } = await adminSupabase
             .from("products")
             .update({
@@ -292,7 +365,7 @@ export async function DELETE(
 
           if (delDupCatErr) {
             return NextResponse.json(
-              { error: `Failed merging subcategory: ${delDupCatErr.message}` },
+              { error: `Failed merging category: ${delDupCatErr.message}` },
               { status: 500 }
             );
           }
@@ -322,7 +395,7 @@ export async function DELETE(
 
           if (moveCatErr) {
             return NextResponse.json(
-              { error: `Failed moving subcategory: ${moveCatErr.message}` },
+              { error: `Failed moving category: ${moveCatErr.message}` },
               { status: 500 }
             );
           }

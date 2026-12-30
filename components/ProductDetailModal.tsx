@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  cleanOptionalText,
   getEffectivePrice,
   mergeUniqueImages,
   type Product,
@@ -649,9 +650,9 @@ export default function ProductDetailModal({
             )}
           </div>
 
-          {product.shortDescription && (
-            <p className="mt-3 text-sm leading-relaxed text-stone-ink">
-              {product.shortDescription}
+          {cleanOptionalText(product.shortDescription) && (
+            <p className="mt-3 whitespace-normal wrap-break-word text-sm leading-relaxed text-stone-ink">
+              {cleanOptionalText(product.shortDescription)}
             </p>
           )}
 
@@ -690,52 +691,60 @@ export default function ProductDetailModal({
           )}
 
           {/* Key Specialty */}
-          {product.specialty && (
-            <div className="mt-4 rounded-2xl border border-warm-border/80 bg-canvas p-4">
+          {cleanOptionalText(product.specialty) && (
+            <div className="mt-4 min-w-0 rounded-2xl border border-warm-border/80 bg-canvas p-4">
               <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.15em] text-forest">
-                <Sparkles className="h-3.5 w-3.5 text-terracotta" />
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-terracotta" />
                 Key Specialty
               </div>
-              <p className="mt-1.5 text-sm leading-relaxed text-ink">
-                {product.specialty}
+              <p className="mt-1.5 whitespace-normal wrap-break-word text-sm leading-relaxed text-ink">
+                {cleanOptionalText(product.specialty)}
               </p>
             </div>
           )}
 
           {/* Structured Details: Ingredients, Feeding/Usage Guide, Shelf Life */}
-          <div className="mt-4 space-y-3">
-            <div className="rounded-2xl border border-warm-border/75 bg-canvas/70 p-4">
-              <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
-                <Leaf className="h-3.5 w-3.5 text-forest" />
-                Ingredients
-              </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-stone-ink sm:text-sm">
-                {product.ingredients ||
-                  "Clean-label curated ingredients — check package seal for the complete batch breakdown."}
-              </p>
-            </div>
+          {(cleanOptionalText(product.ingredients) ||
+            cleanOptionalText(product.feedingGuide) ||
+            cleanOptionalText(product.shelfLife)) && (
+            <div className="mt-4 space-y-3">
+              {cleanOptionalText(product.ingredients) && (
+                <div className="min-w-0 rounded-2xl border border-warm-border/75 bg-canvas/70 p-4">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
+                    <Leaf className="h-3.5 w-3.5 shrink-0 text-forest" />
+                    Ingredients
+                  </div>
+                  <p className="mt-1.5 whitespace-normal wrap-break-word text-xs leading-relaxed text-stone-ink sm:text-sm">
+                    {cleanOptionalText(product.ingredients)}
+                  </p>
+                </div>
+              )}
 
-            <div className="rounded-2xl border border-warm-border/75 bg-canvas/70 p-4">
-              <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
-                <Utensils className="h-3.5 w-3.5 text-terracotta" />
-                Feeding &amp; Usage Guide
-              </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-stone-ink sm:text-sm">
-                {product.feedingGuide ||
-                  "Serve daily according to body weight and routine, or follow guidance printed on the pack."}
-              </p>
-            </div>
+              {cleanOptionalText(product.feedingGuide) && (
+                <div className="min-w-0 rounded-2xl border border-warm-border/75 bg-canvas/70 p-4">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
+                    <Utensils className="h-3.5 w-3.5 shrink-0 text-terracotta" />
+                    Feeding &amp; Usage Guide
+                  </div>
+                  <p className="mt-1.5 whitespace-normal wrap-break-word text-xs leading-relaxed text-stone-ink sm:text-sm">
+                    {cleanOptionalText(product.feedingGuide)}
+                  </p>
+                </div>
+              )}
 
-            <div className="flex items-center justify-between gap-3 rounded-2xl border border-warm-border/75 bg-canvas/70 px-4 py-3">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
-                <Clock className="h-3.5 w-3.5 text-forest" />
-                Shelf Life
-              </span>
-              <span className="text-xs font-medium text-ink sm:text-sm">
-                {product.shelfLife || "Check pack seal for best-before date"}
-              </span>
+              {cleanOptionalText(product.shelfLife) && (
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-2xl border border-warm-border/75 bg-canvas/70 px-4 py-3">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
+                    <Clock className="h-3.5 w-3.5 shrink-0 text-forest" />
+                    Shelf Life
+                  </span>
+                  <span className="whitespace-normal wrap-break-word text-xs font-medium text-ink sm:text-sm">
+                    {cleanOptionalText(product.shelfLife)}
+                  </span>
+                </div>
+              )}
             </div>
-          </div>
+          )}
 
           {/* Price & Add to Cart */}
           <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-warm-border/70 pt-5">

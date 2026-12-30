@@ -41,6 +41,7 @@ async function RecommendDataLoader() {
   return (
     <RecommendClient
       initialProducts={liveCatalog.products}
+      initialDepartments={liveCatalog.departments}
       initialCategories={liveCatalog.categories}
       initialPetProfiles={savedPetProfiles}
       userId={userId}

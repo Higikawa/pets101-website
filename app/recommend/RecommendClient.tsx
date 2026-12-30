@@ -22,9 +22,11 @@ import {
   Store,
 } from "lucide-react";
 import {
+  cleanOptionalText,
   getCategoriesForStoreDepartment,
   getEffectivePrice,
   type DepartmentId,
+  type DepartmentRecord,
   type Product,
   type ProductCategoryRecord,
 } from "@/data/products";
@@ -86,11 +88,13 @@ function mapAnswersToPetFields(answers: Record<string, string>): {
 
 export default function RecommendClient({
   initialProducts,
+  initialDepartments = [],
   initialCategories = [],
   initialPetProfiles = [],
   userId = null,
 }: {
   initialProducts: Product[];
+  initialDepartments?: DepartmentRecord[];
   initialCategories?: ProductCategoryRecord[];
   initialPetProfiles?: PetProfileRow[];
   userId?: string | null;
@@ -396,9 +400,10 @@ export default function RecommendClient({
       getCategoriesForStoreDepartment(
         initialCategories,
         initialProducts,
-        activeRecipientDept
+        activeRecipientDept,
+        initialDepartments
       ),
-    [initialCategories, initialProducts, activeRecipientDept]
+    [initialCategories, initialProducts, activeRecipientDept, initialDepartments]
   );
 
   return (
@@ -774,7 +779,7 @@ export default function RecommendClient({
               </p>
               <div className="mt-6 flex flex-wrap justify-center gap-3">
                 <Link
-                  href={`/store?dept=${encodeURIComponent(activeRecipientDept)}`}
+                  href={`/store?department=${encodeURIComponent(activeRecipientDept)}`}
                   className="inline-flex items-center gap-2 rounded-full bg-forest px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-forest-dark"
                 >
                   <Store className="h-4 w-4" />
@@ -797,9 +802,9 @@ export default function RecommendClient({
                   {recipientCategories.map((cat) => (
                     <Link
                       key={cat}
-                      href={`/store?dept=${encodeURIComponent(
+                      href={`/store?department=${encodeURIComponent(
                         activeRecipientDept
-                      )}&cat=${encodeURIComponent(cat)}`}
+                      )}&subcategory=${encodeURIComponent(cat)}`}
                       className="rounded-full border border-warm-border bg-canvas px-3 py-1 text-xs font-medium text-ink transition hover:border-forest/40 hover:text-forest"
                     >
                       {cat}
@@ -868,15 +873,17 @@ export default function RecommendClient({
                             </p>
                           </div>
 
-                          <div className="rounded-2xl border border-warm-border/80 bg-surface p-4">
-                            <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.16em] text-bronze">
-                              <Sparkles className="h-3.5 w-3.5 text-terracotta" />
-                              Key Specialty
-                            </p>
-                            <p className="mt-1.5 text-sm leading-relaxed text-stone-ink">
-                              {pick.specialty}
-                            </p>
-                          </div>
+                          {cleanOptionalText(pick.specialty) && (
+                            <div className="min-w-0 rounded-2xl border border-warm-border/80 bg-surface p-4">
+                              <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.16em] text-bronze">
+                                <Sparkles className="h-3.5 w-3.5 shrink-0 text-terracotta" />
+                                Key Specialty
+                              </p>
+                              <p className="mt-1.5 whitespace-normal wrap-break-word text-sm leading-relaxed text-stone-ink">
+                                {cleanOptionalText(pick.specialty)}
+                              </p>
+                            </div>
+                          )}
                         </div>
 
                         <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-warm-border/80 pt-5">

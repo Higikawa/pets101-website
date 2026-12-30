@@ -1,5 +1,7 @@
 import {
   PRODUCTS,
+  ageToMonths,
+  cleanOptionalText,
   type BudgetTier,
   type DepartmentId,
   type Product,
@@ -25,7 +27,7 @@ export interface RecommendationPick {
   tierSubtitle: string;
   product: Product;
   whyRecommended: string;
-  specialty: string;
+  specialty: string | null;
 }
 
 export interface RecommendationResult {
@@ -213,13 +215,21 @@ function isProductInStock(product: Product): boolean {
 
 function matchesStageHint(product: Product, stage: string): boolean {
   if (product.lifeStage === "all") return true;
+  const minMonths = ageToMonths(product.minAgeYears, product.ageMinUnit);
+  const maxMonths = ageToMonths(product.maxAgeYears, product.ageMaxUnit);
   if (stage === "young") {
-    return product.lifeStage === "puppy-kitten" || product.minAgeYears <= 1;
+    return (
+      product.lifeStage === "puppy-kitten" ||
+      (minMonths !== null && minMonths <= 12)
+    );
   }
   if (stage === "senior") {
-    return product.lifeStage === "senior" || product.maxAgeYears >= 7;
+    return (
+      product.lifeStage === "senior" ||
+      (maxMonths !== null && maxMonths >= 84)
+    );
   }
-  return product.lifeStage === "adult";
+  return product.lifeStage === "adult" || !product.lifeStage;
 }
 
 function pickProductForTier(
@@ -320,7 +330,7 @@ export function getRecommendationResult(
         product: lowProduct,
         whyRecommended:
           "Chosen as a clean, reliable baseline that keeps daily meals gentle on the stomach while staying practical for regular monthly refills.",
-        specialty: lowProduct.specialty,
+        specialty: cleanOptionalText(lowProduct.specialty),
       });
     }
     if (midProduct && midProduct.id !== lowProduct?.id) {
@@ -336,7 +346,7 @@ export function getRecommendationResult(
             : stage === "senior" && focus === "comfort"
               ? "Picked for gentle senior comfort—calms dry, sensitive skin naturally while keeping grooming stress-free."
               : "Strikes the sweet spot between price and functional nutrition, combining real poultry with gut-friendly pumpkin and flaxseed.",
-        specialty: midProduct.specialty,
+        specialty: cleanOptionalText(midProduct.specialty),
       });
     }
     if (
@@ -352,7 +362,7 @@ export function getRecommendationResult(
         product: premiumProduct,
         whyRecommended:
           "Our highest-grade formula for pet parents prioritizing lustrous coat health, natural joint support, and clean Norwegian salmon protein.",
-        specialty: premiumProduct.specialty,
+        specialty: cleanOptionalText(premiumProduct.specialty),
       });
     }
 
@@ -409,7 +419,7 @@ export function getRecommendationResult(
         product: lowProduct,
         whyRecommended:
           "Selected for dependable everyday indoor feeding—covers essential taurine and savory ocean protein at a budget-friendly price.",
-        specialty: lowProduct.specialty,
+        specialty: cleanOptionalText(lowProduct.specialty),
       });
     }
     if (midProduct && midProduct.id !== lowProduct?.id) {
@@ -423,7 +433,7 @@ export function getRecommendationResult(
           stage === "young"
             ? "Formulated for kittens under 1 year with a smooth, easy-to-eat texture that supports healthy early growth."
             : "Specifically balanced for indoor cats to reduce hairballs gently while keeping urinary mineral levels in check.",
-        specialty: midProduct.specialty,
+        specialty: cleanOptionalText(midProduct.specialty),
       });
     }
     if (
@@ -439,7 +449,7 @@ export function getRecommendationResult(
         product: premiumProduct,
         whyRecommended:
           "Our top pick for hydration and picky appetites—real shredded tuna in slow-simmered broth with zero gums or grain fillers.",
-        specialty: premiumProduct.specialty,
+        specialty: cleanOptionalText(premiumProduct.specialty),
       });
     }
 
@@ -494,7 +504,7 @@ export function getRecommendationResult(
         product: lowProduct,
         whyRecommended:
           "Selected as a clean everyday seed and habitat blend for small companions without dusty fillers.",
-        specialty: lowProduct.specialty,
+        specialty: cleanOptionalText(lowProduct.specialty),
       });
     }
     if (midProduct && midProduct.id !== lowProduct?.id) {
@@ -506,7 +516,7 @@ export function getRecommendationResult(
         product: midProduct,
         whyRecommended:
           "Balances natural nibbles and foraging enrichment to keep smaller companions active and calm.",
-        specialty: midProduct.specialty,
+        specialty: cleanOptionalText(midProduct.specialty),
       });
     }
     if (
@@ -522,7 +532,7 @@ export function getRecommendationResult(
         product: premiumProduct,
         whyRecommended:
           "Our finest small-pet reserve blend crafted for superior freshness and enrichment.",
-        specialty: premiumProduct.specialty,
+        specialty: cleanOptionalText(premiumProduct.specialty),
       });
     }
 
@@ -578,7 +588,7 @@ export function getRecommendationResult(
       product: lowProduct,
       whyRecommended:
         "An easy everyday nutrient upgrade combining seeds, walnuts, and berries for steady natural energy at an approachable price.",
-      specialty: lowProduct.specialty,
+      specialty: cleanOptionalText(lowProduct.specialty),
     });
   }
   if (midProduct && midProduct.id !== lowProduct?.id) {
@@ -592,7 +602,7 @@ export function getRecommendationResult(
         focus === "comfort"
           ? "Sourced from high-altitude Idukki estates for naturally soothing aroma in daily tea and home cooking."
           : "Lightly dry-roasted without palm oil, giving you crisp, creamy nutrition for balanced daily snacking.",
-      specialty: midProduct.specialty,
+      specialty: cleanOptionalText(midProduct.specialty),
     });
   }
   if (
@@ -608,7 +618,7 @@ export function getRecommendationResult(
       product: premiumProduct,
       whyRecommended:
         "Our finest reserve dry fruit—unblanched Kashmiri Mamra almonds prized for superior vitamin E content and rich natural sweetness.",
-      specialty: premiumProduct.specialty,
+      specialty: cleanOptionalText(premiumProduct.specialty),
     });
   }
 

@@ -1,7 +1,11 @@
 import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 import { requireVerifiedAdmin } from "@/lib/admin-2fa";
-import { findCategoryByName } from "@/lib/admin-categories";
+import {
+  findCategoryById,
+  findCategoryByNameAndDepartment,
+  findDepartmentById,
+} from "@/lib/admin-categories";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export async function POST(req: Request) {
@@ -11,8 +15,10 @@ export async function POST(req: Request) {
 
     const body = (await req.json().catch(() => null)) as {
       mode?: unknown;
+      fromCategoryId?: unknown;
       fromCategory?: unknown;
       productIds?: unknown;
+      toCategoryId?: unknown;
       toCategory?: unknown;
     } | null;
 
@@ -24,45 +30,113 @@ export async function POST(req: Request) {
     }
 
     const mode = typeof body.mode === "string" ? body.mode.trim() : "";
-    const rawToCategory =
+    const toCatIdRaw =
+      typeof body.toCategoryId === "string" ? body.toCategoryId.trim() : "";
+    const toCatLegacyRaw =
       typeof body.toCategory === "string" ? body.toCategory.trim() : "";
 
-    if (!rawToCategory) {
+    if (!toCatIdRaw && !toCatLegacyRaw) {
       return NextResponse.json(
-        { error: "Please select a destination category." },
+        { error: "Please select a destination subcategory." },
         { status: 400 }
       );
     }
 
     const adminSupabase = createAdminClient();
-    const targetCategory = await findCategoryByName(adminSupabase, rawToCategory);
-    if (!targetCategory) {
+    const targetCategory = toCatIdRaw
+      ? await findCategoryById(adminSupabase, toCatIdRaw)
+      : await findCategoryByNameAndDepartment(adminSupabase, toCatLegacyRaw);
+
+    if (!targetCategory || !targetCategory.department_id) {
       return NextResponse.json(
-        { error: "Destination category does not exist." },
+        { error: "Destination subcategory does not exist." },
         { status: 400 }
       );
     }
 
+    const targetDept = await findDepartmentById(
+      adminSupabase,
+      targetCategory.department_id
+    );
+    if (!targetDept) {
+      return NextResponse.json(
+        { error: "Destination parent department not found." },
+        { status: 400 }
+      );
+    }
+
+    const transferUpdate = {
+      category_id: targetCategory.id,
+      category: targetCategory.name,
+      department_id: targetDept.id,
+      department: targetDept.slug,
+    };
+
     if (mode === "all") {
-      const fromCategory =
+      const fromCatIdRaw =
+        typeof body.fromCategoryId === "string"
+          ? body.fromCategoryId.trim()
+          : "";
+      const fromCatLegacyRaw =
         typeof body.fromCategory === "string" ? body.fromCategory.trim() : "";
-      if (!fromCategory) {
+
+      if (!fromCatIdRaw && !fromCatLegacyRaw) {
         return NextResponse.json(
-          { error: "Please select a source category." },
+          { error: "Please select a source subcategory." },
           { status: 400 }
         );
       }
-      if (fromCategory.toLowerCase() === targetCategory.name.toLowerCase()) {
+
+      if (fromCatIdRaw) {
+        if (fromCatIdRaw === targetCategory.id) {
+          return NextResponse.json(
+            { error: "Source and destination subcategories must be different." },
+            { status: 400 }
+          );
+        }
+
+        const { data: updatedRows, error: updateErr } = await adminSupabase
+          .from("products")
+          .update(transferUpdate)
+          .eq("category_id", fromCatIdRaw)
+          .select("id");
+
+        if (updateErr) {
+          return NextResponse.json(
+            { error: updateErr.message || "Failed transferring products." },
+            { status: 400 }
+          );
+        }
+
+        revalidatePath("/admin");
+        revalidatePath("/store");
+        revalidatePath("/recommend");
+
+        return NextResponse.json({
+          ok: true,
+          mode: "all",
+          fromCategoryId: fromCatIdRaw,
+          toCategoryId: targetCategory.id,
+          toCategory: targetCategory.name,
+          toDepartmentId: targetDept.id,
+          toDepartmentSlug: targetDept.slug,
+          updatedCount: Array.isArray(updatedRows) ? updatedRows.length : 0,
+        });
+      }
+
+      if (
+        fromCatLegacyRaw.toLowerCase() === targetCategory.name.toLowerCase()
+      ) {
         return NextResponse.json(
-          { error: "Source and destination categories must be different." },
+          { error: "Source and destination subcategories must be different." },
           { status: 400 }
         );
       }
 
       const { data: updatedRows, error: updateErr } = await adminSupabase
         .from("products")
-        .update({ category: targetCategory.name })
-        .eq("category", fromCategory)
+        .update(transferUpdate)
+        .eq("category", fromCatLegacyRaw)
         .select("id");
 
       if (updateErr) {
@@ -79,8 +153,11 @@ export async function POST(req: Request) {
       return NextResponse.json({
         ok: true,
         mode: "all",
-        fromCategory,
+        fromCategory: fromCatLegacyRaw,
+        toCategoryId: targetCategory.id,
         toCategory: targetCategory.name,
+        toDepartmentId: targetDept.id,
+        toDepartmentSlug: targetDept.slug,
         updatedCount: Array.isArray(updatedRows) ? updatedRows.length : 0,
       });
     }
@@ -106,7 +183,7 @@ export async function POST(req: Request) {
 
       const { data: updatedRows, error: updateErr } = await adminSupabase
         .from("products")
-        .update({ category: targetCategory.name })
+        .update(transferUpdate)
         .in("id", cleanIds)
         .select("id");
 
@@ -124,7 +201,10 @@ export async function POST(req: Request) {
       return NextResponse.json({
         ok: true,
         mode: "selected",
+        toCategoryId: targetCategory.id,
         toCategory: targetCategory.name,
+        toDepartmentId: targetDept.id,
+        toDepartmentSlug: targetDept.slug,
         updatedCount: Array.isArray(updatedRows) ? updatedRows.length : 0,
       });
     }

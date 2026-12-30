@@ -39,12 +39,16 @@ import {
 } from "lucide-react";
 import {
   DEPARTMENTS,
+  ageToMonths,
+  cleanOptionalText,
+  formatAgeRange,
   getEffectivePrice,
   normalizeColorOptions,
   normalizeImageList,
+  type AgeUnit,
   type BudgetTier,
-  type CategoryDepartmentScope,
   type DepartmentId,
+  type DepartmentRecord,
   type LifeStage,
   type ProductCategory,
   type ProductCategoryRecord,
@@ -121,7 +125,9 @@ interface AdminClientProps {
   initialProducts: DbProductRow[];
   initialCustomers: AdminCustomerRecord[];
   initialOrders: AdminOrderRecord[];
+  initialDepartments?: DepartmentRecord[];
   initialCategories?: ProductCategoryRecord[];
+  schemaReady?: boolean;
   adminEmail: string;
   initialLoadError?: string | null;
 }
@@ -131,6 +137,8 @@ interface ProductFormState {
   name: string;
   department: DepartmentId;
   category: ProductCategory;
+  department_id: string;
+  category_id: string;
   price: string;
   discount_percent: string;
   unit: string;
@@ -143,27 +151,14 @@ interface ProductFormState {
   color_options: ProductColorOption[];
   min_age_years: string;
   max_age_years: string;
-  life_stage: LifeStage;
-  budget_tier: BudgetTier;
+  age_min_unit: AgeUnit;
+  age_max_unit: AgeUnit;
+  life_stage: LifeStage | "";
+  budget_tier: BudgetTier | "";
   tag: string;
   image_url: string;
   stock_quantity: string;
   in_stock: boolean;
-}
-
-const CATEGORY_SCOPE_OPTIONS: {
-  value: CategoryDepartmentScope;
-  label: string;
-}[] = [
-  { value: "both", label: "Pets & Humans" },
-  { value: "pets", label: "Pets Only" },
-  { value: "humans", label: "Humans Only" },
-];
-
-function getCategoryScopeLabel(scope: CategoryDepartmentScope): string {
-  if (scope === "pets") return "Pets";
-  if (scope === "humans") return "Humans";
-  return "Pets & Humans";
 }
 
 const LIFE_STAGE_OPTIONS: { value: LifeStage; label: string }[] = [
@@ -336,12 +331,17 @@ function getProductStockQty(row: DbProductRow): number {
   return Math.max(0, Math.round(Number(row.stock_quantity)));
 }
 
-function makeEmptyForm(defaultCategory = "Food"): ProductFormState {
+function makeEmptyForm(
+  defaultDept?: DepartmentRecord,
+  defaultCat?: ProductCategoryRecord
+): ProductFormState {
   return {
     product_code: "",
     name: "",
-    department: "dogs",
-    category: defaultCategory,
+    department: defaultDept?.slug ?? "dogs",
+    category: defaultCat?.name ?? "",
+    department_id: defaultDept?.id ?? "",
+    category_id: defaultCat?.id ?? "",
     price: "",
     discount_percent: "0",
     unit: "",
@@ -352,10 +352,12 @@ function makeEmptyForm(defaultCategory = "Food"): ProductFormState {
     shelf_life: "",
     gallery_images: [],
     color_options: [],
-    min_age_years: "0",
-    max_age_years: "99",
-    life_stage: "all",
-    budget_tier: "mid",
+    min_age_years: "",
+    max_age_years: "",
+    age_min_unit: "years",
+    age_max_unit: "years",
+    life_stage: "",
+    budget_tier: "",
     tag: "",
     image_url: "",
     stock_quantity: "10",
@@ -363,8 +365,25 @@ function makeEmptyForm(defaultCategory = "Food"): ProductFormState {
   };
 }
 
-function rowToForm(row: DbProductRow): ProductFormState {
+function rowToForm(
+  row: DbProductRow,
+  departments: DepartmentRecord[],
+  categories: ProductCategoryRecord[]
+): ProductFormState {
   const qty = getProductStockQty(row);
+  const matchedDept =
+    departments.find((d) => d.id === row.department_id) ??
+    departments.find(
+      (d) => d.slug.toLowerCase() === (row.department ?? "").toLowerCase()
+    );
+  const resolvedDeptId = matchedDept?.id ?? row.department_id ?? "";
+  const matchedCat =
+    categories.find((c) => c.id === row.category_id) ??
+    categories.find(
+      (c) =>
+        (!resolvedDeptId || c.department_id === resolvedDeptId) &&
+        c.name.trim().toLowerCase() === (row.category ?? "").trim().toLowerCase()
+    );
   const existingColors = normalizeColorOptions(row.color_options).map(
     (color) => ({
       ...color,
@@ -384,24 +403,55 @@ function rowToForm(row: DbProductRow): ProductFormState {
   return {
     product_code: row.product_code ?? "",
     name: row.name,
-    department: row.department,
-    category: row.category,
+    department: matchedDept?.slug ?? row.department,
+    category: matchedCat?.name ?? row.category,
+    department_id: resolvedDeptId,
+    category_id: matchedCat?.id ?? row.category_id ?? "",
     price: String(row.price),
     discount_percent: String(
       Math.max(0, Math.min(90, Math.round(Number(row.discount_percent ?? 0) || 0)))
     ),
     unit: row.unit,
-    short_description: row.short_description,
-    specialty: row.specialty,
+    short_description: row.short_description ?? "",
+    specialty: row.specialty ?? "",
     ingredients: row.ingredients ?? "",
     feeding_guide: row.feeding_guide ?? "",
     shelf_life: row.shelf_life ?? "",
     gallery_images: seededGallery,
     color_options: existingColors,
-    min_age_years: String(row.min_age_years ?? 0),
-    max_age_years: String(row.max_age_years ?? 99),
-    life_stage: row.life_stage ?? "all",
-    budget_tier: row.budget_tier ?? "mid",
+    min_age_years:
+      row.min_age_years !== null &&
+      row.min_age_years !== undefined &&
+      row.min_age_years !== ""
+        ? String(row.min_age_years)
+        : "",
+    max_age_years:
+      row.max_age_years !== null &&
+      row.max_age_years !== undefined &&
+      row.max_age_years !== ""
+        ? String(row.max_age_years)
+        : "",
+    age_min_unit:
+      row.age_min_unit === "months" || row.age_min_unit === "years"
+        ? row.age_min_unit
+        : "years",
+    age_max_unit:
+      row.age_max_unit === "months" || row.age_max_unit === "years"
+        ? row.age_max_unit
+        : "years",
+    life_stage:
+      row.life_stage === "all" ||
+      row.life_stage === "puppy-kitten" ||
+      row.life_stage === "adult" ||
+      row.life_stage === "senior"
+        ? row.life_stage
+        : "",
+    budget_tier:
+      row.budget_tier === "low" ||
+      row.budget_tier === "mid" ||
+      row.budget_tier === "premium"
+        ? row.budget_tier
+        : "",
     tag: row.tag ?? "",
     image_url: existingPrimary,
     stock_quantity: String(qty),
@@ -527,7 +577,9 @@ export default function AdminClient({
   initialProducts,
   initialCustomers,
   initialOrders,
+  initialDepartments = [],
   initialCategories = [],
+  schemaReady = true,
   adminEmail,
   initialLoadError = null,
 }: AdminClientProps) {
@@ -538,10 +590,12 @@ export default function AdminClient({
   >("products");
   const [products, setProducts] = useState<DbProductRow[]>(initialProducts);
   const [orders, setOrders] = useState<AdminOrderRecord[]>(initialOrders);
+  const [departments, setDepartments] =
+    useState<DepartmentRecord[]>(initialDepartments);
   const [categories, setCategories] =
     useState<ProductCategoryRecord[]>(initialCategories);
   const [searchQuery, setSearchQuery] = useState("");
-  const [deptFilter, setDeptFilter] = useState<"all" | DepartmentId>("all");
+  const [deptFilter, setDeptFilter] = useState<"all" | string>("all");
   const [customerSearch, setCustomerSearch] = useState("");
   const [orderSearch, setOrderSearch] = useState("");
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>("all");
@@ -571,7 +625,14 @@ export default function AdminClient({
   const [editingProduct, setEditingProduct] = useState<DbProductRow | null>(
     null
   );
-  const [form, setForm] = useState<ProductFormState>(makeEmptyForm);
+  const [form, setForm] = useState<ProductFormState>(() => {
+    const firstDept =
+      initialDepartments.find((d) => d.is_active) ?? initialDepartments[0];
+    const firstCat = initialCategories.find(
+      (c) => (!firstDept || c.department_id === firstDept.id) && c.is_active
+    );
+    return makeEmptyForm(firstDept, firstCat);
+  });
   const [colorNameInput, setColorNameInput] = useState("");
   const [colorHexInput, setColorHexInput] = useState("#2F4A3C");
   const [activeMediaTab, setActiveMediaTab] = useState<string>("general");
@@ -596,43 +657,67 @@ export default function AdminClient({
   const [processingRefund, setProcessingRefund] = useState(false);
   const [refundModalError, setRefundModalError] = useState<string | null>(null);
 
-  // Category management & bulk transfer state
+  // Taxonomy (2-tier Departments -> Subcategories) & bulk transfer state
   const [categoriesModalOpen, setCategoriesModalOpen] = useState(false);
+  const [taxonomyModalTab, setTaxonomyModalTab] = useState<
+    "departments" | "subcategories"
+  >("departments");
   const [categoryModalBanner, setCategoryModalBanner] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
+
+  // Department management state
+  const [newDeptName, setNewDeptName] = useState("");
+  const [newDeptOrder, setNewDeptOrder] = useState("");
+  const [addingDept, setAddingDept] = useState(false);
+  const [editingDeptId, setEditingDeptId] = useState<string | null>(null);
+  const [editDeptName, setEditDeptName] = useState("");
+  const [editDeptOrder, setEditDeptOrder] = useState("0");
+  const [savingDept, setSavingDept] = useState(false);
+  const [togglingDeptId, setTogglingDeptId] = useState<string | null>(null);
+  const [deleteDeptTargetId, setDeleteDeptTargetId] = useState<string | null>(
+    null
+  );
+  const [deleteDeptTransferId, setDeleteDeptTransferId] = useState("");
+  const [deletingDept, setDeletingDept] = useState(false);
+
+  // Subcategory management state
+  const [subcatDeptFilter, setSubcatDeptFilter] = useState<string>("all");
   const [newCategoryName, setNewCategoryName] = useState("");
-  const [newCategoryScope, setNewCategoryScope] =
-    useState<CategoryDepartmentScope>("both");
+  const [newCategoryDeptId, setNewCategoryDeptId] = useState<string>(
+    () => initialDepartments[0]?.id ?? ""
+  );
+  const [newCategoryOrder, setNewCategoryOrder] = useState("");
   const [addingCategory, setAddingCategory] = useState(false);
 
   const [renamingCategoryId, setRenamingCategoryId] = useState<string | null>(
     null
   );
   const [renameNameInput, setRenameNameInput] = useState("");
-  const [renameScopeInput, setRenameScopeInput] =
-    useState<CategoryDepartmentScope>("both");
+  const [renameDeptIdInput, setRenameDeptIdInput] = useState("");
+  const [renameOrderInput, setRenameOrderInput] = useState("0");
   const [savingRename, setSavingRename] = useState(false);
+  const [togglingCatId, setTogglingCatId] = useState<string | null>(null);
 
   const [deleteCatTargetId, setDeleteCatTargetId] = useState<string | null>(
     null
   );
-  const [deleteTransferTarget, setDeleteTransferTarget] = useState("");
+  const [deleteTransferTargetId, setDeleteTransferTargetId] = useState("");
   const [deletingCategory, setDeletingCategory] = useState(false);
 
-  const [transferAllFrom, setTransferAllFrom] = useState<string>(
-    () => initialCategories[0]?.name ?? ""
+  const [transferAllFromId, setTransferAllFromId] = useState<string>(
+    () => initialCategories[0]?.id ?? ""
   );
-  const [transferAllTo, setTransferAllTo] = useState<string>(
-    () => initialCategories[1]?.name ?? ""
+  const [transferAllToId, setTransferAllToId] = useState<string>(
+    () => initialCategories[1]?.id ?? ""
   );
   const [confirmTransferAll, setConfirmTransferAll] = useState(false);
   const [transferringAll, setTransferringAll] = useState(false);
 
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
-  const [bulkTargetCategory, setBulkTargetCategory] = useState<string>(
-    () => initialCategories[0]?.name ?? ""
+  const [bulkTargetCategoryId, setBulkTargetCategoryId] = useState<string>(
+    () => initialCategories[0]?.id ?? ""
   );
   const [transferringSelected, setTransferringSelected] = useState(false);
 
@@ -651,9 +736,13 @@ export default function AdminClient({
     document.body.style.overflow = "hidden";
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (modalOpen && !savingForm) setModalOpen(false);
-      else if (
+      // Add/Edit Product modal must only close via its explicit X button, Cancel, or Save.
+      if (modalOpen) return;
+      if (
         categoriesModalOpen &&
+        !addingDept &&
+        !savingDept &&
+        !deletingDept &&
         !addingCategory &&
         !savingRename &&
         !deletingCategory &&
@@ -671,8 +760,10 @@ export default function AdminClient({
   }, [
     anyAdminModalOpen,
     modalOpen,
-    savingForm,
     categoriesModalOpen,
+    addingDept,
+    savingDept,
+    deletingDept,
     addingCategory,
     savingRename,
     deletingCategory,
@@ -705,11 +796,53 @@ export default function AdminClient({
     return () => clearTimeout(timer);
   }, [billsNotice]);
 
+  const sortedDepartments = useMemo(
+    () =>
+      [...departments].sort(
+        (a, b) =>
+          (a.sort_order ?? 0) - (b.sort_order ?? 0) ||
+          a.name.localeCompare(b.name)
+      ),
+    [departments]
+  );
+
+  const departmentById = useMemo(() => {
+    const map = new Map<string, DepartmentRecord>();
+    for (const d of sortedDepartments) map.set(d.id, d);
+    return map;
+  }, [sortedDepartments]);
+
+  const sortedCategories = useMemo(() => {
+    const deptRank = new Map<string, number>();
+    sortedDepartments.forEach((d, idx) => deptRank.set(d.id, idx));
+    return [...categories].sort((a, b) => {
+      const rankDiff =
+        (deptRank.get(a.department_id ?? "") ?? 999) -
+        (deptRank.get(b.department_id ?? "") ?? 999);
+      if (rankDiff !== 0) return rankDiff;
+      return (
+        (a.sort_order ?? 0) - (b.sort_order ?? 0) ||
+        a.name.localeCompare(b.name)
+      );
+    });
+  }, [categories, sortedDepartments]);
+
   const filteredProducts = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
+    const filterDeptObj =
+      deptFilter === "all"
+        ? null
+        : sortedDepartments.find(
+            (d) => d.id === deptFilter || d.slug === deptFilter
+          ) ?? null;
+
     return products.filter((item) => {
-      if (deptFilter !== "all" && item.department !== deptFilter) {
-        return false;
+      if (deptFilter !== "all") {
+        const matchesDept = filterDeptObj
+          ? item.department_id === filterDeptObj.id ||
+            item.department === filterDeptObj.slug
+          : item.department === deptFilter || item.department_id === deptFilter;
+        if (!matchesDept) return false;
       }
       if (
         query &&
@@ -721,22 +854,58 @@ export default function AdminClient({
       }
       return true;
     });
-  }, [products, deptFilter, searchQuery]);
+  }, [products, deptFilter, searchQuery, sortedDepartments]);
 
   const inStockCount = useMemo(
     () => products.filter((item) => item.in_stock).length,
     [products]
   );
 
-  const productCountByCategory = useMemo(() => {
+  const productCountByCategoryId = useMemo(() => {
     const map = new Map<string, number>();
     for (const prod of products) {
-      const clean = (prod.category ?? "").trim();
-      if (!clean) continue;
-      map.set(clean, (map.get(clean) ?? 0) + 1);
+      if (prod.category_id) {
+        map.set(prod.category_id, (map.get(prod.category_id) ?? 0) + 1);
+      } else {
+        const matched = categories.find(
+          (c) =>
+            c.name.trim().toLowerCase() === (prod.category ?? "").trim().toLowerCase()
+        );
+        if (matched) {
+          map.set(matched.id, (map.get(matched.id) ?? 0) + 1);
+        }
+      }
     }
     return map;
-  }, [products]);
+  }, [products, categories]);
+
+  const productCountByDepartmentId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const prod of products) {
+      if (prod.department_id) {
+        map.set(prod.department_id, (map.get(prod.department_id) ?? 0) + 1);
+      } else {
+        const matched = departments.find(
+          (d) =>
+            d.slug.toLowerCase() === (prod.department ?? "").toLowerCase()
+        );
+        if (matched) {
+          map.set(matched.id, (map.get(matched.id) ?? 0) + 1);
+        }
+      }
+    }
+    return map;
+  }, [products, departments]);
+
+  const categoryCountByDepartmentId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const cat of categories) {
+      if (cat.department_id) {
+        map.set(cat.department_id, (map.get(cat.department_id) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [categories]);
 
   const selectedIdSet = useMemo(
     () => new Set(selectedProductIds),
@@ -756,13 +925,25 @@ export default function AdminClient({
     filteredProductIds.some((id) => selectedIdSet.has(id)) &&
     !allFilteredSelected;
 
-  const productModalCategoryOptions = useMemo(() => {
-    const names = categories.map((c) => c.name);
-    if (form.category && !names.includes(form.category)) {
-      return [...names, form.category];
+  const productModalSubcategories = useMemo(() => {
+    const activeDeptId = form.department_id;
+    return sortedCategories.filter(
+      (cat) =>
+        (!activeDeptId || cat.department_id === activeDeptId) &&
+        (cat.is_active !== false || cat.id === form.category_id)
+    );
+  }, [sortedCategories, form.department_id, form.category_id]);
+
+  const resolveAdminDepartmentLabel = (row: DbProductRow): string => {
+    if (row.department_id && departmentById.has(row.department_id)) {
+      return departmentById.get(row.department_id)!.name;
     }
-    return names.length > 0 ? names : ["Food"];
-  }, [categories, form.category]);
+    const bySlug = sortedDepartments.find(
+      (d) => d.slug.toLowerCase() === (row.department ?? "").toLowerCase()
+    );
+    if (bySlug) return bySlug.name;
+    return getDepartmentLabel(row.department);
+  };
 
   const customerAccountCount = useMemo(
     () => initialCustomers.filter((c) => !c.isAdmin).length,
@@ -817,8 +998,13 @@ export default function AdminClient({
   }, [orders, orderStatusFilter, orderSearch]);
 
   const openAddModal = () => {
+    const defaultDept =
+      sortedDepartments.find((d) => d.is_active) ?? sortedDepartments[0];
+    const defaultCat = sortedCategories.find(
+      (c) => (!defaultDept || c.department_id === defaultDept.id) && c.is_active
+    );
     setEditingProduct(null);
-    setForm(makeEmptyForm(categories[0]?.name ?? "Food"));
+    setForm(makeEmptyForm(defaultDept, defaultCat));
     setColorNameInput("");
     setColorHexInput("#2F4A3C");
     setActiveMediaTab("general");
@@ -830,7 +1016,7 @@ export default function AdminClient({
 
   const openEditModal = (product: DbProductRow) => {
     setEditingProduct(product);
-    setForm(rowToForm(product));
+    setForm(rowToForm(product, sortedDepartments, sortedCategories));
     setColorNameInput("");
     setColorHexInput("#2F4A3C");
     setActiveMediaTab("general");
@@ -962,19 +1148,17 @@ export default function AdminClient({
     updateActivePhotos((prev) => prev.filter((_, idx) => idx !== index));
   };
 
-  const handleDepartmentSelect = (newDept: DepartmentId) => {
-    const deptMeta = DEPARTMENTS.find((d) => d.id === newDept);
-    setForm((prev) => {
-      const nextCategory =
-        deptMeta && !deptMeta.categories.includes(prev.category)
-          ? deptMeta.categories[0]
-          : prev.category;
-      return {
-        ...prev,
-        department: newDept,
-        category: nextCategory,
-      };
-    });
+  const handleDepartmentSelect = (newDeptId: string) => {
+    const deptObj = sortedDepartments.find(
+      (d) => d.id === newDeptId || d.slug === newDeptId
+    );
+    setForm((prev) => ({
+      ...prev,
+      department_id: deptObj?.id ?? newDeptId,
+      department: deptObj?.slug ?? newDeptId,
+      category_id: "",
+      category: "",
+    }));
   };
 
   const handleMultiImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -1058,26 +1242,24 @@ export default function AdminClient({
 
     const trimmedName = form.name.trim();
     const trimmedUnit = form.unit.trim();
-    const trimmedDesc = (form.short_description ?? "").trim();
-    const trimmedSpecialty = (form.specialty ?? "").trim();
     const parsedPrice = Number(form.price);
     const parsedDiscount =
       form.discount_percent.trim() === "" ? 0 : Number(form.discount_percent);
     const parsedStock = Number(form.stock_quantity);
-    const parsedMinAge =
-      form.min_age_years.trim() === "" ? 0 : Number(form.min_age_years);
-    const parsedMaxAge =
-      form.max_age_years.trim() === "" ? 99 : Number(form.max_age_years);
+    const rawMinAge = form.min_age_years.trim();
+    const rawMaxAge = form.max_age_years.trim();
+    const parsedMinAge = rawMinAge === "" ? null : Number(rawMinAge);
+    const parsedMaxAge = rawMaxAge === "" ? null : Number(rawMaxAge);
 
     if (
       !trimmedName ||
-      !form.department ||
-      !form.category ||
+      (!form.department_id && !form.department) ||
+      (!form.category_id && !form.category) ||
       form.price.trim() === "" ||
       !trimmedUnit
     ) {
       setFormError(
-        "Please complete all compulsory fields (Name, Department, Category, Price, Unit, and Stock)."
+        "Please complete all compulsory fields (Name, Department, Subcategory, Price, Unit, and Stock)."
       );
       return;
     }
@@ -1096,19 +1278,34 @@ export default function AdminClient({
       return;
     }
 
-    if (form.stock_quantity.trim() === "" || Number.isNaN(parsedStock) || parsedStock < 0) {
+    if (
+      form.stock_quantity.trim() === "" ||
+      Number.isNaN(parsedStock) ||
+      parsedStock < 0
+    ) {
       setFormError("Available units in stock must be 0 or more.");
       return;
     }
 
     if (
-      Number.isNaN(parsedMinAge) ||
-      Number.isNaN(parsedMaxAge) ||
-      parsedMinAge < 0 ||
-      parsedMaxAge < parsedMinAge
+      (parsedMinAge !== null &&
+        (!Number.isFinite(parsedMinAge) || parsedMinAge < 0)) ||
+      (parsedMaxAge !== null &&
+        (!Number.isFinite(parsedMaxAge) || parsedMaxAge < 0))
     ) {
-      setFormError("Age range must be valid (max age >= min age >= 0).");
+      setFormError("Age values must be 0 or greater.");
       return;
+    }
+
+    if (parsedMinAge !== null && parsedMaxAge !== null) {
+      const minMonths = ageToMonths(parsedMinAge, form.age_min_unit);
+      const maxMonths = ageToMonths(parsedMaxAge, form.age_max_unit);
+      if (minMonths !== null && maxMonths !== null && minMonths > maxMonths) {
+        setFormError(
+          "Maximum age must be greater than or equal to minimum age (when converting years to months)."
+        );
+        return;
+      }
     }
 
     setSavingForm(true);
@@ -1138,26 +1335,30 @@ export default function AdminClient({
       firstColorPhoto || sanitizedGallery[0] || anyColorPhoto || "";
 
     const payload = {
-      product_code: (form.product_code ?? "").trim(),
+      product_code: cleanOptionalText(form.product_code) ?? "",
       name: trimmedName,
       department: form.department,
       category: form.category,
+      department_id: form.department_id || undefined,
+      category_id: form.category_id || undefined,
       price: Math.round(parsedPrice),
       discount_percent: normalizedDiscount,
       unit: trimmedUnit,
-      short_description: trimmedDesc,
-      specialty: trimmedSpecialty,
-      ingredients: (form.ingredients ?? "").trim(),
-      feeding_guide: (form.feeding_guide ?? "").trim(),
-      shelf_life: (form.shelf_life ?? "").trim(),
+      short_description: cleanOptionalText(form.short_description),
+      specialty: cleanOptionalText(form.specialty),
+      ingredients: cleanOptionalText(form.ingredients),
+      feeding_guide: cleanOptionalText(form.feeding_guide),
+      shelf_life: cleanOptionalText(form.shelf_life),
       gallery_images: sanitizedGallery,
       color_options: sanitizedColors,
       min_age_years: parsedMinAge,
       max_age_years: parsedMaxAge,
-      life_stage: form.life_stage || "all",
-      budget_tier: form.budget_tier || "mid",
-      tag: (form.tag ?? "").trim(),
-      image_url: resolvedPrimaryImage,
+      age_min_unit: parsedMinAge !== null ? form.age_min_unit : null,
+      age_max_unit: parsedMaxAge !== null ? form.age_max_unit : null,
+      life_stage: cleanOptionalText(form.life_stage),
+      budget_tier: cleanOptionalText(form.budget_tier),
+      tag: cleanOptionalText(form.tag),
+      image_url: cleanOptionalText(resolvedPrimaryImage),
       stock_quantity: normalizedStock,
       in_stock: normalizedStock > 0,
     };
@@ -1357,28 +1558,293 @@ export default function AdminClient({
 
   const openManageCategoriesModal = () => {
     setCategoryModalBanner(null);
+    setEditingDeptId(null);
+    setDeleteDeptTargetId(null);
     setRenamingCategoryId(null);
     setDeleteCatTargetId(null);
     setConfirmTransferAll(false);
-    const nextFrom = transferAllFrom || categories[0]?.name || "";
-    setTransferAllFrom(nextFrom);
+    if (!newCategoryDeptId && sortedDepartments[0]) {
+      setNewCategoryDeptId(sortedDepartments[0].id);
+    }
+    const nextFrom = transferAllFromId || sortedCategories[0]?.id || "";
+    setTransferAllFromId(nextFrom);
     if (
-      (!transferAllTo || transferAllTo === nextFrom) &&
-      categories.length > 1
+      (!transferAllToId || transferAllToId === nextFrom) &&
+      sortedCategories.length > 1
     ) {
-      const alt = categories.find((c) => c.name !== nextFrom);
-      if (alt) setTransferAllTo(alt.name);
+      const alt = sortedCategories.find((c) => c.id !== nextFrom);
+      if (alt) setTransferAllToId(alt.id);
     }
     setCategoriesModalOpen(true);
+  };
+
+  const handleAddDepartment = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const trimmed = newDeptName.trim();
+    if (trimmed.length < 2) {
+      setCategoryModalBanner({
+        type: "error",
+        text: "Department name must be at least 2 characters.",
+      });
+      return;
+    }
+    setAddingDept(true);
+    setCategoryModalBanner(null);
+
+    try {
+      const bodyPayload: Record<string, unknown> = { name: trimmed };
+      if (newDeptOrder.trim() !== "") {
+        bodyPayload.sort_order = Math.max(0, Math.round(Number(newDeptOrder) || 0));
+      }
+      const res = await fetch("/api/admin/departments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyPayload),
+      });
+      const result = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        department?: DepartmentRecord;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !result?.department) {
+        const msg = result?.error || "Could not create department.";
+        if (is2faExpiryResponse(res.status, msg)) {
+          setBanner({ type: "error", text: msg, needs2faReverify: true });
+        }
+        setCategoryModalBanner({ type: "error", text: msg });
+        return;
+      }
+
+      const created = result.department;
+      setDepartments((prev) => [...prev, created]);
+      setNewDeptName("");
+      setNewDeptOrder("");
+      if (!newCategoryDeptId) setNewCategoryDeptId(created.id);
+      await revalidateStoreAndAdmin();
+      setCategoryModalBanner({
+        type: "success",
+        text: `Added department "${created.name}".`,
+      });
+    } catch {
+      setCategoryModalBanner({
+        type: "error",
+        text: "Network error creating department.",
+      });
+    } finally {
+      setAddingDept(false);
+    }
+  };
+
+  const handleSaveDepartmentEdit = async (dept: DepartmentRecord) => {
+    const trimmed = editDeptName.trim();
+    if (trimmed.length < 2) {
+      setCategoryModalBanner({
+        type: "error",
+        text: "Department name must be at least 2 characters.",
+      });
+      return;
+    }
+    const orderNum = Math.max(0, Math.round(Number(editDeptOrder) || 0));
+    setSavingDept(true);
+    setCategoryModalBanner(null);
+
+    try {
+      const res = await fetch(
+        `/api/admin/departments/${encodeURIComponent(dept.id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: trimmed, sort_order: orderNum }),
+        }
+      );
+      const result = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        department?: DepartmentRecord;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !result?.department) {
+        const msg = result?.error || "Could not update department.";
+        if (is2faExpiryResponse(res.status, msg)) {
+          setBanner({ type: "error", text: msg, needs2faReverify: true });
+        }
+        setCategoryModalBanner({ type: "error", text: msg });
+        return;
+      }
+
+      const updated = result.department;
+      setDepartments((prev) =>
+        prev.map((d) => (d.id === updated.id ? { ...d, ...updated } : d))
+      );
+      setEditingDeptId(null);
+      await revalidateStoreAndAdmin();
+      setCategoryModalBanner({
+        type: "success",
+        text: `Updated department "${updated.name}".`,
+      });
+    } catch {
+      setCategoryModalBanner({
+        type: "error",
+        text: "Network error updating department.",
+      });
+    } finally {
+      setSavingDept(false);
+    }
+  };
+
+  const handleToggleDepartmentActive = async (dept: DepartmentRecord) => {
+    setTogglingDeptId(dept.id);
+    setCategoryModalBanner(null);
+    const nextActive = !dept.is_active;
+
+    try {
+      const res = await fetch(
+        `/api/admin/departments/${encodeURIComponent(dept.id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_active: nextActive }),
+        }
+      );
+      const result = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        department?: DepartmentRecord;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !result?.department) {
+        const msg = result?.error || "Could not toggle department visibility.";
+        if (is2faExpiryResponse(res.status, msg)) {
+          setBanner({ type: "error", text: msg, needs2faReverify: true });
+        }
+        setCategoryModalBanner({ type: "error", text: msg });
+        return;
+      }
+
+      setDepartments((prev) =>
+        prev.map((d) =>
+          d.id === dept.id ? { ...d, is_active: nextActive } : d
+        )
+      );
+      await revalidateStoreAndAdmin();
+      setCategoryModalBanner({
+        type: "success",
+        text: `${dept.name} is now ${nextActive ? "active" : "hidden"} on the storefront.`,
+      });
+    } catch {
+      setCategoryModalBanner({
+        type: "error",
+        text: "Network error toggling department status.",
+      });
+    } finally {
+      setTogglingDeptId(null);
+    }
+  };
+
+  const handleConfirmDeleteDepartment = async (dept: DepartmentRecord) => {
+    const catCount = categoryCountByDepartmentId.get(dept.id) ?? 0;
+    const prodCount = productCountByDepartmentId.get(dept.id) ?? 0;
+    if ((catCount > 0 || prodCount > 0) && !deleteDeptTransferId) {
+      setCategoryModalBanner({
+        type: "error",
+        text: "Choose a target department to transfer existing items first.",
+      });
+      return;
+    }
+
+    setDeletingDept(true);
+    setCategoryModalBanner(null);
+
+    try {
+      const res = await fetch(
+        `/api/admin/departments/${encodeURIComponent(dept.id)}`,
+        {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            catCount > 0 || prodCount > 0
+              ? { transferToDepartmentId: deleteDeptTransferId }
+              : {}
+          ),
+        }
+      );
+      const result = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !result?.ok) {
+        const msg = result?.error || "Could not delete department.";
+        if (is2faExpiryResponse(res.status, msg)) {
+          setBanner({ type: "error", text: msg, needs2faReverify: true });
+        }
+        setCategoryModalBanner({ type: "error", text: msg });
+        return;
+      }
+
+      // Reload fresh taxonomy & products if complex collision merges occurred
+      const [freshTaxRes] = await Promise.all([
+        fetch("/api/admin/categories").then((r) => r.json().catch(() => null)),
+      ]);
+      const targetDept = departments.find((d) => d.id === deleteDeptTransferId);
+      setDepartments((prev) => prev.filter((d) => d.id !== dept.id));
+      if (targetDept) {
+        setProducts((prev) =>
+          prev.map((p) =>
+            p.department_id === dept.id || p.department === dept.slug
+              ? {
+                  ...p,
+                  department_id: targetDept.id,
+                  department: targetDept.slug,
+                }
+              : p
+          )
+        );
+      }
+      if (Array.isArray(freshTaxRes?.categories)) {
+        setCategories(freshTaxRes.categories as ProductCategoryRecord[]);
+      } else if (targetDept) {
+        setCategories((prev) =>
+          prev.map((c) =>
+            c.department_id === dept.id
+              ? { ...c, department_id: targetDept.id }
+              : c
+          )
+        );
+      }
+      setDeleteDeptTargetId(null);
+      await revalidateStoreAndAdmin();
+      setCategoryModalBanner({
+        type: "success",
+        text: targetDept
+          ? `Moved items to "${targetDept.name}" and deleted "${dept.name}".`
+          : `Deleted department "${dept.name}".`,
+      });
+    } catch {
+      setCategoryModalBanner({
+        type: "error",
+        text: "Network error deleting department.",
+      });
+    } finally {
+      setDeletingDept(false);
+    }
   };
 
   const handleAddCategory = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const trimmed = newCategoryName.trim();
-    if (trimmed.length < 2 || trimmed.length > 60) {
+    if (trimmed.length < 2) {
       setCategoryModalBanner({
         type: "error",
-        text: "Category name must be between 2 and 60 characters.",
+        text: "Subcategory name must be at least 2 characters.",
+      });
+      return;
+    }
+    if (!newCategoryDeptId) {
+      setCategoryModalBanner({
+        type: "error",
+        text: "Select a parent department.",
       });
       return;
     }
@@ -1387,13 +1853,20 @@ export default function AdminClient({
     setCategoryModalBanner(null);
 
     try {
+      const payloadBody: Record<string, unknown> = {
+        name: trimmed,
+        department_id: newCategoryDeptId,
+      };
+      if (newCategoryOrder.trim() !== "") {
+        payloadBody.sort_order = Math.max(
+          0,
+          Math.round(Number(newCategoryOrder) || 0)
+        );
+      }
       const res = await fetch("/api/admin/categories", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: trimmed,
-          department: newCategoryScope,
-        }),
+        body: JSON.stringify(payloadBody),
       });
       const result = (await res.json().catch(() => null)) as {
         ok?: boolean;
@@ -1402,7 +1875,7 @@ export default function AdminClient({
       } | null;
 
       if (!res.ok || !result?.category) {
-        const msg = result?.error || "Could not create category.";
+        const msg = result?.error || "Could not create subcategory.";
         if (is2faExpiryResponse(res.status, msg)) {
           setBanner({ type: "error", text: msg, needs2faReverify: true });
         }
@@ -1413,21 +1886,22 @@ export default function AdminClient({
       const created = result.category;
       setCategories((prev) => [...prev, created]);
       setNewCategoryName("");
-      if (!bulkTargetCategory) {
-        setBulkTargetCategory(created.name);
+      setNewCategoryOrder("");
+      if (!bulkTargetCategoryId) {
+        setBulkTargetCategoryId(created.id);
       }
-      if (!transferAllTo || transferAllTo === transferAllFrom) {
-        setTransferAllTo(created.name);
+      if (!transferAllToId || transferAllToId === transferAllFromId) {
+        setTransferAllToId(created.id);
       }
       await revalidateStoreAndAdmin();
       setCategoryModalBanner({
         type: "success",
-        text: `Added category "${created.name}".`,
+        text: `Added subcategory "${created.name}".`,
       });
     } catch {
       setCategoryModalBanner({
         type: "error",
-        text: "Network error creating category.",
+        text: "Network error creating subcategory.",
       });
     } finally {
       setAddingCategory(false);
@@ -1439,15 +1913,16 @@ export default function AdminClient({
     setCategoryModalBanner(null);
     setRenamingCategoryId(cat.id);
     setRenameNameInput(cat.name);
-    setRenameScopeInput(cat.department);
+    setRenameDeptIdInput(cat.department_id ?? sortedDepartments[0]?.id ?? "");
+    setRenameOrderInput(String(cat.sort_order ?? cat.display_order ?? 0));
   };
 
   const handleSaveRenameCategory = async (cat: ProductCategoryRecord) => {
     const trimmed = renameNameInput.trim();
-    if (trimmed.length < 2 || trimmed.length > 60) {
+    if (trimmed.length < 2) {
       setCategoryModalBanner({
         type: "error",
-        text: "Category name must be between 2 and 60 characters.",
+        text: "Subcategory name must be at least 2 characters.",
       });
       return;
     }
@@ -1463,7 +1938,8 @@ export default function AdminClient({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             name: trimmed,
-            department: renameScopeInput,
+            department_id: renameDeptIdInput || cat.department_id,
+            sort_order: Math.max(0, Math.round(Number(renameOrderInput) || 0)),
           }),
         }
       );
@@ -1476,7 +1952,7 @@ export default function AdminClient({
       } | null;
 
       if (!res.ok || !result?.category) {
-        const msg = result?.error || "Could not update category.";
+        const msg = result?.error || "Could not update subcategory.";
         if (is2faExpiryResponse(res.status, msg)) {
           setBanner({ type: "error", text: msg, needs2faReverify: true });
         }
@@ -1486,31 +1962,34 @@ export default function AdminClient({
 
       const updatedCat = result.category;
       const oldName = result.renamedFrom;
+      const targetDept = departmentById.get(updatedCat.department_id ?? "");
 
       setCategories((prev) =>
         prev.map((item) => (item.id === updatedCat.id ? updatedCat : item))
       );
 
-      if (oldName && oldName !== updatedCat.name) {
-        setProducts((prev) =>
-          prev.map((prod) =>
-            prod.category === oldName
-              ? { ...prod, category: updatedCat.name }
-              : prod
-          )
-        );
-        if (form.category === oldName) {
-          setForm((prev) => ({ ...prev, category: updatedCat.name }));
-        }
-        if (bulkTargetCategory === oldName) {
-          setBulkTargetCategory(updatedCat.name);
-        }
-        if (transferAllFrom === oldName) {
-          setTransferAllFrom(updatedCat.name);
-        }
-        if (transferAllTo === oldName) {
-          setTransferAllTo(updatedCat.name);
-        }
+      setProducts((prev) =>
+        prev.map((prod) =>
+          prod.category_id === updatedCat.id ||
+          (oldName && prod.category === oldName && prod.department_id === cat.department_id)
+            ? {
+                ...prod,
+                category: updatedCat.name,
+                category_id: updatedCat.id,
+                department_id: updatedCat.department_id ?? prod.department_id,
+                department: targetDept?.slug ?? prod.department,
+              }
+            : prod
+        )
+      );
+
+      if (form.category_id === updatedCat.id) {
+        setForm((prev) => ({
+          ...prev,
+          category: updatedCat.name,
+          department_id: updatedCat.department_id ?? prev.department_id,
+          department: targetDept?.slug ?? prev.department,
+        }));
       }
 
       setRenamingCategoryId(null);
@@ -1527,10 +2006,56 @@ export default function AdminClient({
     } catch {
       setCategoryModalBanner({
         type: "error",
-        text: "Network error updating category.",
+        text: "Network error updating subcategory.",
       });
     } finally {
       setSavingRename(false);
+    }
+  };
+
+  const handleToggleCategoryActive = async (cat: ProductCategoryRecord) => {
+    setTogglingCatId(cat.id);
+    setCategoryModalBanner(null);
+    const nextActive = cat.is_active === false;
+
+    try {
+      const res = await fetch(
+        `/api/admin/categories/${encodeURIComponent(cat.id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_active: nextActive }),
+        }
+      );
+      const result = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !result?.ok) {
+        const msg = result?.error || "Could not toggle subcategory status.";
+        if (is2faExpiryResponse(res.status, msg)) {
+          setBanner({ type: "error", text: msg, needs2faReverify: true });
+        }
+        setCategoryModalBanner({ type: "error", text: msg });
+        return;
+      }
+
+      setCategories((prev) =>
+        prev.map((c) => (c.id === cat.id ? { ...c, is_active: nextActive } : c))
+      );
+      await revalidateStoreAndAdmin();
+      setCategoryModalBanner({
+        type: "success",
+        text: `"${cat.name}" is now ${nextActive ? "active" : "hidden"} on the storefront.`,
+      });
+    } catch {
+      setCategoryModalBanner({
+        type: "error",
+        text: "Network error toggling subcategory status.",
+      });
+    } finally {
+      setTogglingCatId(null);
     }
   };
 
@@ -1538,16 +2063,19 @@ export default function AdminClient({
     setRenamingCategoryId(null);
     setCategoryModalBanner(null);
     setDeleteCatTargetId(cat.id);
-    const firstAlternative = categories.find((c) => c.id !== cat.id);
-    setDeleteTransferTarget(firstAlternative?.name ?? "");
+    const sameDeptAlt = sortedCategories.find(
+      (c) => c.id !== cat.id && c.department_id === cat.department_id
+    );
+    const anyAlt = sortedCategories.find((c) => c.id !== cat.id);
+    setDeleteTransferTargetId((sameDeptAlt ?? anyAlt)?.id ?? "");
   };
 
   const handleConfirmDeleteCategory = async (cat: ProductCategoryRecord) => {
-    const liveCount = productCountByCategory.get(cat.name) ?? 0;
-    if (liveCount > 0 && !deleteTransferTarget) {
+    const liveCount = productCountByCategoryId.get(cat.id) ?? 0;
+    if (liveCount > 0 && !deleteTransferTargetId) {
       setCategoryModalBanner({
         type: "error",
-        text: "Choose a target category to transfer products first.",
+        text: "Choose a target subcategory to transfer products first.",
       });
       return;
     }
@@ -1562,7 +2090,9 @@ export default function AdminClient({
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(
-            liveCount > 0 ? { transferTo: deleteTransferTarget } : {}
+            liveCount > 0
+              ? { transferToCategoryId: deleteTransferTargetId }
+              : {}
           ),
         }
       );
@@ -1570,12 +2100,15 @@ export default function AdminClient({
         ok?: boolean;
         deletedCategory?: string;
         transferredTo?: string | null;
+        transferredToCategoryId?: string | null;
+        transferredToDepartmentId?: string | null;
+        transferredToDepartmentSlug?: string | null;
         transferredCount?: number;
         error?: string;
       } | null;
 
       if (!res.ok || !result?.ok) {
-        const msg = result?.error || "Could not delete category.";
+        const msg = result?.error || "Could not delete subcategory.";
         if (is2faExpiryResponse(res.status, msg)) {
           setBanner({ type: "error", text: msg, needs2faReverify: true });
         }
@@ -1583,12 +2116,21 @@ export default function AdminClient({
         return;
       }
 
+      const targetCatId = result.transferredToCategoryId;
       const targetName = result.transferredTo;
-      if (targetName) {
+      if (targetCatId && targetName) {
         setProducts((prev) =>
           prev.map((prod) =>
-            prod.category === cat.name
-              ? { ...prod, category: targetName }
+            prod.category_id === cat.id
+              ? {
+                  ...prod,
+                  category: targetName,
+                  category_id: targetCatId,
+                  department_id:
+                    result.transferredToDepartmentId ?? prod.department_id,
+                  department:
+                    result.transferredToDepartmentSlug ?? prod.department,
+                }
               : prod
           )
         );
@@ -1596,14 +2138,14 @@ export default function AdminClient({
 
       const remaining = categories.filter((c) => c.id !== cat.id);
       setCategories(remaining);
-      if (bulkTargetCategory === cat.name) {
-        setBulkTargetCategory(remaining[0]?.name ?? "");
+      if (bulkTargetCategoryId === cat.id) {
+        setBulkTargetCategoryId(remaining[0]?.id ?? "");
       }
-      if (transferAllFrom === cat.name) {
-        setTransferAllFrom(remaining[0]?.name ?? "");
+      if (transferAllFromId === cat.id) {
+        setTransferAllFromId(remaining[0]?.id ?? "");
       }
-      if (transferAllTo === cat.name) {
-        setTransferAllTo(remaining[1]?.name ?? remaining[0]?.name ?? "");
+      if (transferAllToId === cat.id) {
+        setTransferAllToId(remaining[1]?.id ?? remaining[0]?.id ?? "");
       }
       setDeleteCatTargetId(null);
       await revalidateStoreAndAdmin();
@@ -1611,12 +2153,12 @@ export default function AdminClient({
         type: "success",
         text: targetName
           ? `Moved ${result.transferredCount ?? 0} product(s) to "${targetName}" and deleted "${cat.name}".`
-          : `Deleted category "${cat.name}".`,
+          : `Deleted subcategory "${cat.name}".`,
       });
     } catch {
       setCategoryModalBanner({
         type: "error",
-        text: "Network error deleting category.",
+        text: "Network error deleting subcategory.",
       });
     } finally {
       setDeletingCategory(false);
@@ -1624,17 +2166,17 @@ export default function AdminClient({
   };
 
   const handleTransferAllProducts = async () => {
-    if (!transferAllFrom || !transferAllTo) {
+    if (!transferAllFromId || !transferAllToId) {
       setCategoryModalBanner({
         type: "error",
-        text: "Select both source and destination categories.",
+        text: "Select both source and destination subcategories.",
       });
       return;
     }
-    if (transferAllFrom.toLowerCase() === transferAllTo.toLowerCase()) {
+    if (transferAllFromId === transferAllToId) {
       setCategoryModalBanner({
         type: "error",
-        text: "Source and destination categories must be different.",
+        text: "Source and destination subcategories must be different.",
       });
       return;
     }
@@ -1648,14 +2190,17 @@ export default function AdminClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: "all",
-          fromCategory: transferAllFrom,
-          toCategory: transferAllTo,
+          fromCategoryId: transferAllFromId,
+          toCategoryId: transferAllToId,
         }),
       });
       const result = (await res.json().catch(() => null)) as {
         ok?: boolean;
         updatedCount?: number;
+        toCategoryId?: string;
         toCategory?: string;
+        toDepartmentId?: string;
+        toDepartmentSlug?: string;
         error?: string;
       } | null;
 
@@ -1668,19 +2213,34 @@ export default function AdminClient({
         return;
       }
 
-      const finalTarget = result.toCategory || transferAllTo;
+      const finalTargetId = result.toCategoryId || transferAllToId;
+      const targetCatObj = categories.find((c) => c.id === finalTargetId);
+      const finalTargetName = result.toCategory || targetCatObj?.name || "";
+      const finalDeptId = result.toDepartmentId || targetCatObj?.department_id;
+      const finalDeptSlug =
+        result.toDepartmentSlug ||
+        (finalDeptId ? departmentById.get(finalDeptId)?.slug : undefined);
+
       setProducts((prev) =>
         prev.map((prod) =>
-          prod.category === transferAllFrom
-            ? { ...prod, category: finalTarget }
+          prod.category_id === transferAllFromId
+            ? {
+                ...prod,
+                category_id: finalTargetId,
+                category: finalTargetName || prod.category,
+                department_id: finalDeptId ?? prod.department_id,
+                department: finalDeptSlug ?? prod.department,
+              }
             : prod
         )
       );
       setConfirmTransferAll(false);
       await revalidateStoreAndAdmin();
+      const sourceLabel =
+        categories.find((c) => c.id === transferAllFromId)?.name ?? "source";
       setCategoryModalBanner({
         type: "success",
-        text: `Moved ${result.updatedCount ?? 0} product(s) from "${transferAllFrom}" to "${finalTarget}".`,
+        text: `Moved ${result.updatedCount ?? 0} product(s) from "${sourceLabel}" to "${finalTargetName}".`,
       });
     } catch {
       setCategoryModalBanner({
@@ -1693,7 +2253,7 @@ export default function AdminClient({
   };
 
   const handleTransferSelectedProducts = async () => {
-    if (selectedProductIds.length === 0 || !bulkTargetCategory) return;
+    if (selectedProductIds.length === 0 || !bulkTargetCategoryId) return;
 
     setTransferringSelected(true);
     setBanner(null);
@@ -1705,12 +2265,15 @@ export default function AdminClient({
         body: JSON.stringify({
           mode: "selected",
           productIds: selectedProductIds,
-          toCategory: bulkTargetCategory,
+          toCategoryId: bulkTargetCategoryId,
         }),
       });
       const result = (await res.json().catch(() => null)) as {
         ok?: boolean;
+        toCategoryId?: string;
         toCategory?: string;
+        toDepartmentId?: string;
+        toDepartmentSlug?: string;
         updatedCount?: number;
         error?: string;
       } | null;
@@ -1725,18 +2288,33 @@ export default function AdminClient({
         return;
       }
 
-      const finalTarget = result.toCategory || bulkTargetCategory;
+      const finalTargetId = result.toCategoryId || bulkTargetCategoryId;
+      const targetCatObj = categories.find((c) => c.id === finalTargetId);
+      const finalTargetName = result.toCategory || targetCatObj?.name || "";
+      const finalDeptId = result.toDepartmentId || targetCatObj?.department_id;
+      const finalDeptSlug =
+        result.toDepartmentSlug ||
+        (finalDeptId ? departmentById.get(finalDeptId)?.slug : undefined);
       const movedIds = new Set(selectedProductIds);
+
       setProducts((prev) =>
         prev.map((prod) =>
-          movedIds.has(prod.id) ? { ...prod, category: finalTarget } : prod
+          movedIds.has(prod.id)
+            ? {
+                ...prod,
+                category_id: finalTargetId,
+                category: finalTargetName || prod.category,
+                department_id: finalDeptId ?? prod.department_id,
+                department: finalDeptSlug ?? prod.department,
+              }
+            : prod
         )
       );
       setSelectedProductIds([]);
       await revalidateStoreAndAdmin();
       setBanner({
         type: "success",
-        text: `Transferred ${result.updatedCount ?? movedIds.size} selected product(s) to "${finalTarget}".`,
+        text: `Transferred ${result.updatedCount ?? movedIds.size} selected product(s) to "${finalTargetName}".`,
       });
     } catch {
       setBanner({
@@ -2298,10 +2876,18 @@ export default function AdminClient({
               <button
                 type="button"
                 onClick={openManageCategoriesModal}
-                className="inline-flex items-center gap-1.5 rounded-full border border-bronze/35 bg-canvas px-4 py-1.5 text-xs font-semibold text-ink shadow-xs transition hover:border-forest/45 hover:bg-muted-surface hover:text-forest"
+                disabled={!schemaReady}
+                title={
+                  schemaReady
+                    ? "Manage departments & subcategories"
+                    : "Run the latest SQL migration to enable 2-tier taxonomy management"
+                }
+                className="inline-flex items-center gap-1.5 rounded-full border border-bronze/35 bg-canvas px-4 py-1.5 text-xs font-semibold text-ink shadow-xs transition hover:border-forest/45 hover:bg-muted-surface hover:text-forest disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <FolderCog className="h-3.5 w-3.5 text-bronze" />
-                <span>Manage Categories ({categories.length})</span>
+                <span>
+                  Manage Taxonomy ({departments.length} depts · {categories.length} subcats)
+                </span>
               </button>
             </div>
 
@@ -2330,8 +2916,8 @@ export default function AdminClient({
                 >
                   All
                 </button>
-                {DEPARTMENTS.map((dept) => {
-                  const active = deptFilter === dept.id;
+                {sortedDepartments.map((dept) => {
+                  const active = deptFilter === dept.id || deptFilter === dept.slug;
                   return (
                     <button
                       key={dept.id}
@@ -2343,7 +2929,7 @@ export default function AdminClient({
                           : "border border-warm-border bg-canvas text-stone-ink hover:text-ink"
                       }`}
                     >
-                      {dept.label}
+                      {dept.name}
                     </button>
                   );
                 })}
@@ -2594,20 +3180,25 @@ export default function AdminClient({
                 </label>
                 <select
                   id="bulk-transfer-category"
-                  value={bulkTargetCategory}
-                  onChange={(e) => setBulkTargetCategory(e.target.value)}
+                  value={bulkTargetCategoryId}
+                  onChange={(e) => setBulkTargetCategoryId(e.target.value)}
                   className="rounded-full border border-warm-border bg-canvas px-3.5 py-1.5 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
                 >
-                  {categories.map((cat) => (
-                    <option key={cat.id} value={cat.name}>
-                      {cat.name}
-                    </option>
-                  ))}
+                  {sortedCategories.map((cat) => {
+                    const deptName =
+                      departmentById.get(cat.department_id ?? "")?.name ??
+                      "Store";
+                    return (
+                      <option key={cat.id} value={cat.id}>
+                        {deptName} — {cat.name}
+                      </option>
+                    );
+                  })}
                 </select>
 
                 <button
                   type="button"
-                  disabled={transferringSelected || !bulkTargetCategory}
+                  disabled={transferringSelected || !bulkTargetCategoryId}
                   onClick={() => void handleTransferSelectedProducts()}
                   className="inline-flex items-center gap-1.5 rounded-full bg-forest px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-forest-dark disabled:cursor-not-allowed disabled:opacity-60"
                 >
@@ -2701,14 +3292,56 @@ export default function AdminClient({
                                 </p>
                               )}
                               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-stone-ink">
-                                <span className="capitalize">
-                                  {product.budget_tier} tier
-                                </span>
-                                <span>·</span>
-                                <span>{product.life_stage}</span>
-                                {product.tag && (
+                                {cleanOptionalText(product.budget_tier) && (
+                                  <span className="capitalize">
+                                    {cleanOptionalText(product.budget_tier)} tier
+                                  </span>
+                                )}
+                                {cleanOptionalText(product.life_stage) && (
+                                  <>
+                                    {cleanOptionalText(product.budget_tier) && (
+                                      <span>·</span>
+                                    )}
+                                    <span>
+                                      {cleanOptionalText(product.life_stage)}
+                                    </span>
+                                  </>
+                                )}
+                                {(() => {
+                                  const rowAge = formatAgeRange({
+                                    minAge:
+                                      product.min_age_years !== null &&
+                                      product.min_age_years !== undefined &&
+                                      product.min_age_years !== ""
+                                        ? Number(product.min_age_years)
+                                        : null,
+                                    minUnit:
+                                      product.age_min_unit === "months" ||
+                                      product.age_min_unit === "years"
+                                        ? product.age_min_unit
+                                        : null,
+                                    maxAge:
+                                      product.max_age_years !== null &&
+                                      product.max_age_years !== undefined &&
+                                      product.max_age_years !== ""
+                                        ? Number(product.max_age_years)
+                                        : null,
+                                    maxUnit:
+                                      product.age_max_unit === "months" ||
+                                      product.age_max_unit === "years"
+                                        ? product.age_max_unit
+                                        : null,
+                                  });
+                                  if (!rowAge) return null;
+                                  return (
+                                    <span className="rounded-full bg-surface px-2 py-0.5 font-medium text-stone-ink ring-1 ring-warm-border/70">
+                                      {rowAge}
+                                    </span>
+                                  );
+                                })()}
+                                {cleanOptionalText(product.tag) && (
                                   <span className="rounded-full bg-muted-surface px-2 py-0.5 font-medium text-bronze">
-                                    {product.tag}
+                                    {cleanOptionalText(product.tag)}
                                   </span>
                                 )}
                               </div>
@@ -2718,7 +3351,7 @@ export default function AdminClient({
 
                         <td className="px-4 py-4">
                           <p className="font-medium text-ink">
-                            {getDepartmentLabel(product.department)}
+                            {resolveAdminDepartmentLabel(product)}
                           </p>
                           <p className="text-xs text-stone-ink">
                             {product.category}
@@ -2858,7 +3491,7 @@ export default function AdminClient({
                         </p>
                       )}
                       <p className="mt-0.5 text-xs text-stone-ink">
-                        {getDepartmentLabel(product.department)} ·{" "}
+                        {resolveAdminDepartmentLabel(product)} ·{" "}
                         {product.category}
                       </p>
                       <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -3495,31 +4128,35 @@ export default function AdminClient({
       {isClient &&
         modalOpen &&
         createPortal(
+          <div className="fixed inset-0 z-100 flex items-center justify-center bg-[#1F1B16]/50 p-4 backdrop-blur-sm">
           <div
-            className="fixed inset-0 z-100 flex items-center justify-center bg-[#1F1B16]/50 p-4 backdrop-blur-sm"
-            onClick={() => !savingForm && setModalOpen(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingProduct ? `Edit ${editingProduct.name}` : "Add Product"}
+            className="relative flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-4xl border border-warm-border bg-surface shadow-2xl"
           >
-          <div
-            className="relative max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-4xl border border-warm-border bg-surface p-6 shadow-2xl sm:p-8"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => !savingForm && setModalOpen(false)}
-              aria-label="Close product modal"
-              className="absolute right-5 top-5 flex h-9 w-9 items-center justify-center rounded-full bg-muted-surface text-ink transition hover:bg-warm-border/60"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            <div className="sticky top-0 z-20 flex shrink-0 items-start justify-between gap-4 border-b border-warm-border/70 bg-surface px-6 pb-4 pt-6 sm:px-8 sm:pt-7">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-bronze">
+                  {editingProduct ? "Update Inventory Item" : "New Inventory Item"}
+                </p>
+                <h2 className="mt-1 whitespace-normal wrap-break-word font-serif text-2xl font-semibold text-ink sm:text-3xl">
+                  {editingProduct ? `Edit "${editingProduct.name}"` : "Add Product"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={savingForm}
+                onClick={() => !savingForm && setModalOpen(false)}
+                aria-label="Close product modal"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted-surface text-ink transition hover:bg-warm-border/60 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
 
-            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-bronze">
-              {editingProduct ? "Update Inventory Item" : "New Inventory Item"}
-            </p>
-            <h2 className="mt-1 font-serif text-2xl font-semibold text-ink sm:text-3xl">
-              {editingProduct ? `Edit "${editingProduct.name}"` : "Add Product"}
-            </h2>
-
-            <form onSubmit={handleSaveProduct} className="mt-6 space-y-4">
+            <div className="flex-1 overflow-y-auto px-6 pb-6 pt-5 sm:px-8 sm:pb-8">
+            <form onSubmit={handleSaveProduct} className="space-y-4">
               {/* Name & Optional Admin-Only Product Code */}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="sm:col-span-2">
@@ -3564,15 +4201,16 @@ export default function AdminClient({
                     Department *
                   </label>
                   <select
-                    value={form.department}
-                    onChange={(e) =>
-                      handleDepartmentSelect(e.target.value as DepartmentId)
-                    }
+                    required
+                    value={form.department_id}
+                    onChange={(e) => handleDepartmentSelect(e.target.value)}
                     className="mt-1.5 w-full rounded-2xl border border-warm-border bg-canvas px-4 py-2.5 text-sm text-ink focus:border-forest focus:outline-none"
                   >
-                    {DEPARTMENTS.map((dept) => (
+                    <option value="">-- Select Department --</option>
+                    {sortedDepartments.map((dept) => (
                       <option key={dept.id} value={dept.id}>
-                        {dept.label}
+                        {dept.name}
+                        {!dept.is_active ? " (Hidden)" : ""}
                       </option>
                     ))}
                   </select>
@@ -3580,21 +4218,36 @@ export default function AdminClient({
 
                 <div>
                   <label className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
-                    Category *
+                    Subcategory *
                   </label>
                   <select
-                    value={form.category}
-                    onChange={(e) =>
+                    required
+                    value={form.category_id}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const catObj = sortedCategories.find(
+                        (c) => c.id === nextId
+                      );
                       setForm((prev) => ({
                         ...prev,
-                        category: e.target.value as ProductCategory,
-                      }))
-                    }
-                    className="mt-1.5 w-full rounded-2xl border border-warm-border bg-canvas px-4 py-2.5 text-sm text-ink focus:border-forest focus:outline-none"
+                        category_id: nextId,
+                        category: catObj?.name ?? "",
+                      }));
+                    }}
+                    disabled={!form.department_id}
+                    className="mt-1.5 w-full rounded-2xl border border-warm-border bg-canvas px-4 py-2.5 text-sm text-ink focus:border-forest focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    {productModalCategoryOptions.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
+                    <option value="">
+                      {form.department_id
+                        ? productModalSubcategories.length > 0
+                          ? "-- Select Subcategory --"
+                          : "No subcategories in this department"
+                        : "-- Choose Department first --"}
+                    </option>
+                    {productModalSubcategories.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.name}
+                        {cat.is_active === false ? " (Hidden)" : ""}
                       </option>
                     ))}
                   </select>
@@ -3698,19 +4351,19 @@ export default function AdminClient({
                 />
               </div>
 
-              {/* Specialty */}
+              {/* Key Specialty */}
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
                   Key Specialty (Optional)
                 </label>
-                <input
-                  type="text"
+                <textarea
+                  rows={3}
                   value={form.specialty}
                   onChange={(e) =>
                     setForm((prev) => ({ ...prev, specialty: e.target.value }))
                   }
-                  placeholder="e.g., Prebiotic pumpkin + omega-rich flaxseed"
-                  className="mt-1.5 w-full rounded-2xl border border-warm-border bg-canvas px-4 py-2.5 text-sm text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none"
+                  placeholder="e.g., Prebiotic pumpkin + omega-rich flaxseed for sensitive tummies"
+                  className="mt-1.5 w-full rounded-2xl border border-warm-border bg-canvas px-4 py-2.5 text-sm leading-relaxed text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none"
                 />
               </div>
 
@@ -3768,22 +4421,23 @@ export default function AdminClient({
                 />
               </div>
 
-              {/* Life Stage & Budget Tier */}
+              {/* Life Stage & Budget Tier (Optional) */}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
-                    Life Stage
+                    Life Stage (Optional)
                   </label>
                   <select
                     value={form.life_stage}
                     onChange={(e) =>
                       setForm((prev) => ({
                         ...prev,
-                        life_stage: e.target.value as LifeStage,
+                        life_stage: e.target.value as LifeStage | "",
                       }))
                     }
                     className="mt-1.5 w-full rounded-2xl border border-warm-border bg-canvas px-4 py-2.5 text-sm text-ink focus:border-forest focus:outline-none"
                   >
+                    <option value="">— Optional / Not specified —</option>
                     {LIFE_STAGE_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
                         {opt.label}
@@ -3794,18 +4448,19 @@ export default function AdminClient({
 
                 <div>
                   <label className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
-                    Budget Tier
+                    Budget Tier (Optional)
                   </label>
                   <select
                     value={form.budget_tier}
                     onChange={(e) =>
                       setForm((prev) => ({
                         ...prev,
-                        budget_tier: e.target.value as BudgetTier,
+                        budget_tier: e.target.value as BudgetTier | "",
                       }))
                     }
                     className="mt-1.5 w-full rounded-2xl border border-warm-border bg-canvas px-4 py-2.5 text-sm text-ink focus:border-forest focus:outline-none"
                   >
+                    <option value="">— Optional / Not specified —</option>
                     {BUDGET_TIER_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
                         {opt.label}
@@ -3815,60 +4470,135 @@ export default function AdminClient({
                 </div>
               </div>
 
-              {/* Min/Max Age & Tag */}
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <div>
-                  <label className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
-                    Min Age (Years)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.5"
-                    value={form.min_age_years}
-                    onChange={(e) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        min_age_years: e.target.value,
-                      }))
-                    }
-                    className="mt-1.5 w-full rounded-2xl border border-warm-border bg-canvas px-4 py-2.5 text-sm text-ink focus:border-forest focus:outline-none"
-                  />
+              {/* Optional Age Range (Months / Years) & Tag */}
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
+                      Min Age (Optional)
+                    </label>
+                    <div className="mt-1.5 flex gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        placeholder="Leave blank"
+                        value={form.min_age_years}
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            min_age_years: e.target.value,
+                          }))
+                        }
+                        className="w-full min-w-0 rounded-2xl border border-warm-border bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder:text-stone-ink/55 focus:border-forest focus:outline-none"
+                      />
+                      <select
+                        aria-label="Minimum age unit"
+                        value={form.age_min_unit}
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            age_min_unit:
+                              e.target.value === "months" ? "months" : "years",
+                          }))
+                        }
+                        className="shrink-0 rounded-2xl border border-warm-border bg-canvas px-3 py-2.5 text-sm text-ink focus:border-forest focus:outline-none"
+                      >
+                        <option value="months">Months</option>
+                        <option value="years">Years</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
+                      Max Age (Optional)
+                    </label>
+                    <div className="mt-1.5 flex gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        placeholder="Leave blank"
+                        value={form.max_age_years}
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            max_age_years: e.target.value,
+                          }))
+                        }
+                        className="w-full min-w-0 rounded-2xl border border-warm-border bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder:text-stone-ink/55 focus:border-forest focus:outline-none"
+                      />
+                      <select
+                        aria-label="Maximum age unit"
+                        value={form.age_max_unit}
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            age_max_unit:
+                              e.target.value === "months" ? "months" : "years",
+                          }))
+                        }
+                        className="shrink-0 rounded-2xl border border-warm-border bg-canvas px-3 py-2.5 text-sm text-ink focus:border-forest focus:outline-none"
+                      >
+                        <option value="months">Months</option>
+                        <option value="years">Years</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
+                      Tag Badge (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={form.tag}
+                      onChange={(e) =>
+                        setForm((prev) => ({ ...prev, tag: e.target.value }))
+                      }
+                      placeholder="e.g., Bestseller"
+                      className="mt-1.5 w-full rounded-2xl border border-warm-border bg-canvas px-4 py-2.5 text-sm text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none"
+                    />
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
-                    Max Age (Years)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.5"
-                    value={form.max_age_years}
-                    onChange={(e) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        max_age_years: e.target.value,
-                      }))
-                    }
-                    className="mt-1.5 w-full rounded-2xl border border-warm-border bg-canvas px-4 py-2.5 text-sm text-ink focus:border-forest focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
-                    Tag Badge (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={form.tag}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, tag: e.target.value }))
-                    }
-                    placeholder="e.g., Bestseller"
-                    className="mt-1.5 w-full rounded-2xl border border-warm-border bg-canvas px-4 py-2.5 text-sm text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none"
-                  />
-                </div>
+                {(() => {
+                  const minNum =
+                    form.min_age_years.trim() === ""
+                      ? null
+                      : Number(form.min_age_years);
+                  const maxNum =
+                    form.max_age_years.trim() === ""
+                      ? null
+                      : Number(form.max_age_years);
+                  const preview = formatAgeRange({
+                    minAge:
+                      minNum !== null && Number.isFinite(minNum) && minNum >= 0
+                        ? minNum
+                        : null,
+                    minUnit: form.age_min_unit,
+                    maxAge:
+                      maxNum !== null && Number.isFinite(maxNum) && maxNum >= 0
+                        ? maxNum
+                        : null,
+                    maxUnit: form.age_max_unit,
+                  });
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-ink">
+                      <span>
+                        Optional: leave both blank if not age-specific, or fill
+                        one side for single-ended ranges (e.g. 3+ months, Up to
+                        6 months).
+                      </span>
+                      {preview && (
+                        <span className="rounded-full bg-forest/10 px-3 py-1 font-semibold text-forest">
+                          Display: {preview}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Unified Product Photos & Color Variants Box */}
@@ -4202,6 +4932,7 @@ export default function AdminClient({
                 </button>
               </div>
             </form>
+            </div>
           </div>
         </div>,
           document.body
@@ -4444,7 +5175,7 @@ export default function AdminClient({
           document.body
         )}
 
-      {/* Manage Categories Modal */}
+      {/* Manage 2-Tier Taxonomy Modal (Departments & Subcategories) */}
       {isClient &&
         categoriesModalOpen &&
         createPortal(
@@ -4452,6 +5183,9 @@ export default function AdminClient({
             className="fixed inset-0 z-100 flex items-start justify-center overflow-y-auto bg-[#1F1B16]/50 p-4 backdrop-blur-sm sm:items-center"
             onClick={() => {
               if (
+                !addingDept &&
+                !savingDept &&
+                !deletingDept &&
                 !addingCategory &&
                 !savingRename &&
                 !deletingCategory &&
@@ -4462,31 +5196,66 @@ export default function AdminClient({
             }}
           >
             <div
-              className="relative my-6 w-full max-w-2xl rounded-4xl border border-warm-border bg-surface p-6 shadow-2xl sm:p-7"
+              className="relative my-6 w-full max-w-3xl rounded-4xl border border-warm-border bg-surface p-6 shadow-2xl sm:p-7"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-start justify-between gap-4 border-b border-warm-border/70 pb-4">
                 <div>
                   <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-bronze">
-                    Dynamic Shelf Taxonomy
+                    2-Tier Storefront Taxonomy
                   </p>
                   <h2 className="mt-1 font-serif text-2xl font-semibold text-ink">
-                    Manage Product Categories
+                    Manage Departments &amp; Subcategories
                   </h2>
                 </div>
                 <button
                   type="button"
                   disabled={
+                    addingDept ||
+                    savingDept ||
+                    deletingDept ||
                     addingCategory ||
                     savingRename ||
                     deletingCategory ||
                     transferringAll
                   }
                   onClick={() => setCategoriesModalOpen(false)}
-                  aria-label="Close Manage Categories"
+                  aria-label="Close Manage Taxonomy"
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted-surface text-ink transition hover:bg-warm-border"
                 >
                   <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Segmented Modal Tab Switcher */}
+              <div className="mt-4 inline-flex rounded-full border border-warm-border bg-muted-surface/70 p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTaxonomyModalTab("departments");
+                    setCategoryModalBanner(null);
+                  }}
+                  className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                    taxonomyModalTab === "departments"
+                      ? "bg-forest text-white shadow-xs"
+                      : "text-stone-ink hover:text-ink"
+                  }`}
+                >
+                  Departments ({sortedDepartments.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTaxonomyModalTab("subcategories");
+                    setCategoryModalBanner(null);
+                  }}
+                  className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                    taxonomyModalTab === "subcategories"
+                      ? "bg-forest text-white shadow-xs"
+                      : "text-stone-ink hover:text-ink"
+                  }`}
+                >
+                  Subcategories ({sortedCategories.length})
                 </button>
               </div>
 
@@ -4510,7 +5279,7 @@ export default function AdminClient({
                   <button
                     type="button"
                     onClick={() => setCategoryModalBanner(null)}
-                    aria-label="Dismiss category notice"
+                    aria-label="Dismiss taxonomy notice"
                     className="rounded-full p-0.5 hover:bg-black/5"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -4518,205 +5287,269 @@ export default function AdminClient({
                 </div>
               )}
 
-              {/* 1. Add Category Form */}
-              <form
-                onSubmit={handleAddCategory}
-                className="mt-5 rounded-3xl border border-warm-border/80 bg-canvas/75 p-4"
-              >
-                <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-forest">
-                  Add New Category
-                </p>
-                <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-                  <input
-                    type="text"
-                    required
-                    minLength={2}
-                    maxLength={60}
-                    value={newCategoryName}
-                    onChange={(e) => setNewCategoryName(e.target.value)}
-                    placeholder="e.g., Wet Dog Food, Cat Treats, Supplements"
-                    className="rounded-2xl border border-warm-border bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none sm:col-span-6"
-                  />
-                  <select
-                    aria-label="New category scope"
-                    value={newCategoryScope}
-                    onChange={(e) =>
-                      setNewCategoryScope(
-                        e.target.value as CategoryDepartmentScope
-                      )
-                    }
-                    className="rounded-2xl border border-warm-border bg-surface px-3 py-2 text-xs font-semibold text-ink focus:border-forest focus:outline-none sm:col-span-3"
+              {taxonomyModalTab === "departments" ? (
+                <>
+                  {/* Add Department Form */}
+                  <form
+                    onSubmit={handleAddDepartment}
+                    className="mt-5 rounded-3xl border border-warm-border/80 bg-canvas/75 p-4"
                   >
-                    {CATEGORY_SCOPE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="submit"
-                    disabled={addingCategory}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-forest px-4 py-2 text-xs font-semibold text-white transition hover:bg-forest-dark disabled:opacity-60 sm:col-span-3"
-                  >
-                    {addingCategory ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Plus className="h-3.5 w-3.5" />
-                    )}
-                    Add Category
-                  </button>
-                </div>
-              </form>
-
-              {/* 2. Category List */}
-              <div className="mt-5">
-                <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-bronze">
-                  Active Categories ({categories.length})
-                </p>
-                <div className="mt-2.5 max-h-72 space-y-2.5 overflow-y-auto pr-1">
-                  {categories.map((cat) => {
-                    const liveCount = productCountByCategory.get(cat.name) ?? 0;
-                    const isRenaming = renamingCategoryId === cat.id;
-                    const isDeletingThis = deleteCatTargetId === cat.id;
-                    const otherCategories = categories.filter(
-                      (c) => c.id !== cat.id
-                    );
-
-                    return (
-                      <div
-                        key={cat.id}
-                        className="rounded-2xl border border-warm-border bg-canvas/65 px-4 py-3"
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-forest">
+                      Add New Department
+                    </p>
+                    <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+                      <input
+                        type="text"
+                        required
+                        minLength={2}
+                        value={newDeptName}
+                        onChange={(e) => setNewDeptName(e.target.value)}
+                        placeholder="e.g., Aquatic Pets, Grooming Studio"
+                        className="rounded-2xl border border-warm-border bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none sm:col-span-6"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        value={newDeptOrder}
+                        onChange={(e) => setNewDeptOrder(e.target.value)}
+                        placeholder="Order (optional)"
+                        className="rounded-2xl border border-warm-border bg-surface px-3 py-2 text-xs text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none sm:col-span-3"
+                      />
+                      <button
+                        type="submit"
+                        disabled={addingDept}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-forest px-4 py-2 text-xs font-semibold text-white transition hover:bg-forest-dark disabled:opacity-60 sm:col-span-3"
                       >
-                        {isRenaming ? (
-                          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                            <input
-                              type="text"
-                              value={renameNameInput}
-                              onChange={(e) =>
-                                setRenameNameInput(e.target.value)
-                              }
-                              className="flex-1 rounded-xl border border-warm-border bg-surface px-3 py-1.5 text-sm text-ink focus:border-forest focus:outline-none"
-                            />
-                            <select
-                              value={renameScopeInput}
-                              onChange={(e) =>
-                                setRenameScopeInput(
-                                  e.target.value as CategoryDepartmentScope
-                                )
-                              }
-                              className="rounded-xl border border-warm-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
-                            >
-                              {CATEGORY_SCOPE_OPTIONS.map((opt) => (
-                                <option key={opt.value} value={opt.value}>
-                                  {opt.label}
-                                </option>
-                              ))}
-                            </select>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={savingRename}
-                                onClick={() => void handleSaveRenameCategory(cat)}
-                                className="inline-flex items-center gap-1 rounded-full bg-forest px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-forest-dark disabled:opacity-60"
-                              >
-                                {savingRename && (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                )}
-                                Save
-                              </button>
-                              <button
-                                type="button"
-                                disabled={savingRename}
-                                onClick={() => setRenamingCategoryId(null)}
-                                className="rounded-full border border-warm-border bg-surface px-3 py-1.5 text-xs font-medium text-stone-ink"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          </div>
+                        {addingDept ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-serif text-base font-semibold text-ink">
-                                {cat.name}
-                              </span>
-                              <span className="rounded-full border border-bronze/25 bg-surface px-2.5 py-0.5 text-[11px] font-medium text-bronze">
-                                {getCategoryScopeLabel(cat.department)}
-                              </span>
-                              <span className="rounded-full bg-forest/10 px-2.5 py-0.5 text-[11px] font-semibold text-forest">
-                                {liveCount}{" "}
-                                {liveCount === 1 ? "product" : "products"}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleStartRenameCategory(cat)}
-                                className="inline-flex items-center gap-1 rounded-full border border-warm-border bg-surface px-3 py-1 text-xs font-medium text-ink transition hover:border-bronze/40"
-                              >
-                                <Pencil className="h-3 w-3 text-bronze" />
-                                Rename
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenDeleteCategory(cat)}
-                                className="inline-flex items-center gap-1 rounded-full border border-terracotta/30 bg-terracotta/5 px-3 py-1 text-xs font-medium text-terracotta transition hover:bg-terracotta/15"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                                Delete
-                              </button>
-                            </div>
-                          </div>
+                          <Plus className="h-3.5 w-3.5" />
                         )}
+                        Add Department
+                      </button>
+                    </div>
+                  </form>
 
-                        {isDeletingThis && (
-                          <div className="mt-3 rounded-2xl border border-terracotta/35 bg-surface p-3 text-xs">
-                            {liveCount > 0 ? (
-                              otherCategories.length > 0 ? (
-                                <div className="space-y-2.5">
-                                  <p className="font-medium text-ink">
-                                    Transfer all {liveCount}{" "}
-                                    {liveCount === 1 ? "product" : "products"}{" "}
-                                    to:
-                                  </p>
-                                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                                    <select
-                                      aria-label={`Target category for ${cat.name}`}
-                                      value={deleteTransferTarget}
-                                      onChange={(e) =>
-                                        setDeleteTransferTarget(e.target.value)
-                                      }
-                                      className="flex-1 rounded-xl border border-warm-border bg-canvas px-3 py-1.5 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
-                                    >
-                                      {otherCategories.map((opt) => (
-                                        <option key={opt.id} value={opt.name}>
-                                          {opt.name}
-                                        </option>
-                                      ))}
-                                    </select>
+                  {/* Department List */}
+                  <div className="mt-5">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-bronze">
+                      Configured Departments ({sortedDepartments.length})
+                    </p>
+                    <div className="mt-2.5 max-h-80 space-y-2.5 overflow-y-auto pr-1">
+                      {sortedDepartments.map((dept) => {
+                        const catCount =
+                          categoryCountByDepartmentId.get(dept.id) ?? 0;
+                        const prodCount =
+                          productCountByDepartmentId.get(dept.id) ?? 0;
+                        const isEditingThis = editingDeptId === dept.id;
+                        const isDeletingThis = deleteDeptTargetId === dept.id;
+                        const otherDepts = sortedDepartments.filter(
+                          (d) => d.id !== dept.id
+                        );
+
+                        return (
+                          <div
+                            key={dept.id}
+                            className="rounded-2xl border border-warm-border bg-canvas/65 px-4 py-3"
+                          >
+                            {isEditingThis ? (
+                              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                                <input
+                                  type="text"
+                                  value={editDeptName}
+                                  onChange={(e) =>
+                                    setEditDeptName(e.target.value)
+                                  }
+                                  className="flex-1 rounded-xl border border-warm-border bg-surface px-3 py-1.5 text-sm text-ink focus:border-forest focus:outline-none"
+                                />
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={editDeptOrder}
+                                  onChange={(e) =>
+                                    setEditDeptOrder(e.target.value)
+                                  }
+                                  aria-label="Sort order"
+                                  className="w-24 rounded-xl border border-warm-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
+                                />
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={savingDept}
+                                    onClick={() =>
+                                      void handleSaveDepartmentEdit(dept)
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-full bg-forest px-3 py-1.5 text-xs font-semibold text-white"
+                                  >
+                                    {savingDept && (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    )}
+                                    Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingDept}
+                                    onClick={() => setEditingDeptId(null)}
+                                    className="rounded-full border border-warm-border bg-surface px-3 py-1.5 text-xs font-medium text-stone-ink"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-serif text-base font-semibold text-ink">
+                                    {dept.name}
+                                  </span>
+                                  <span className="rounded-full border border-warm-border bg-surface px-2 py-0.5 font-mono text-[10px] text-stone-ink">
+                                    /{dept.slug}
+                                  </span>
+                                  <span className="rounded-full border border-bronze/25 bg-surface px-2.5 py-0.5 text-[11px] font-medium text-bronze">
+                                    #{dept.sort_order}
+                                  </span>
+                                  <span className="rounded-full bg-forest/10 px-2.5 py-0.5 text-[11px] font-semibold text-forest">
+                                    {catCount} subcats · {prodCount} products
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={togglingDeptId === dept.id}
+                                    onClick={() =>
+                                      void handleToggleDepartmentActive(dept)
+                                    }
+                                    className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                                      dept.is_active
+                                        ? "border-forest/30 bg-forest/10 text-forest hover:bg-forest/20"
+                                        : "border-warm-border bg-muted-surface text-stone-ink hover:text-ink"
+                                    }`}
+                                  >
+                                    {dept.is_active ? "Active" : "Hidden"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setDeleteDeptTargetId(null);
+                                      setEditingDeptId(dept.id);
+                                      setEditDeptName(dept.name);
+                                      setEditDeptOrder(
+                                        String(dept.sort_order ?? 0)
+                                      );
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-full border border-warm-border bg-surface px-3 py-1 text-xs font-medium text-ink transition hover:border-bronze/40"
+                                  >
+                                    <Pencil className="h-3 w-3 text-bronze" />
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingDeptId(null);
+                                      setDeleteDeptTargetId(dept.id);
+                                      setDeleteDeptTransferId(
+                                        otherDepts[0]?.id ?? ""
+                                      );
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-full border border-terracotta/30 bg-terracotta/5 px-3 py-1 text-xs font-medium text-terracotta transition hover:bg-terracotta/15"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                    Delete
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {isDeletingThis && (
+                              <div className="mt-3 rounded-2xl border border-terracotta/35 bg-surface p-3 text-xs">
+                                {catCount > 0 || prodCount > 0 ? (
+                                  otherDepts.length > 0 ? (
+                                    <div className="space-y-2.5">
+                                      <p className="font-medium text-ink">
+                                        Transfer all {catCount} subcategories &amp;{" "}
+                                        {prodCount} products to:
+                                      </p>
+                                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                                        <select
+                                          aria-label={`Target department for ${dept.name}`}
+                                          value={deleteDeptTransferId}
+                                          onChange={(e) =>
+                                            setDeleteDeptTransferId(
+                                              e.target.value
+                                            )
+                                          }
+                                          className="flex-1 rounded-xl border border-warm-border bg-canvas px-3 py-1.5 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
+                                        >
+                                          {otherDepts.map((opt) => (
+                                            <option key={opt.id} value={opt.id}>
+                                              {opt.name}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <div className="flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            disabled={
+                                              deletingDept ||
+                                              !deleteDeptTransferId
+                                            }
+                                            onClick={() =>
+                                              void handleConfirmDeleteDepartment(
+                                                dept
+                                              )
+                                            }
+                                            className="inline-flex items-center gap-1 rounded-full bg-terracotta px-3.5 py-1.5 font-semibold text-white"
+                                          >
+                                            {deletingDept && (
+                                              <Loader2 className="h-3 w-3 animate-spin" />
+                                            )}
+                                            Transfer &amp; Delete
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={deletingDept}
+                                            onClick={() =>
+                                              setDeleteDeptTargetId(null)
+                                            }
+                                            className="rounded-full border border-warm-border px-3 py-1.5 font-medium text-stone-ink"
+                                          >
+                                            Cancel
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <p className="text-terracotta">
+                                      Create another department first before
+                                      deleting this department.
+                                    </p>
+                                  )
+                                ) : (
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-stone-ink">
+                                      Delete empty department &ldquo;{dept.name}
+                                      &rdquo;?
+                                    </span>
                                     <div className="flex items-center gap-1.5">
                                       <button
                                         type="button"
-                                        disabled={
-                                          deletingCategory ||
-                                          !deleteTransferTarget
-                                        }
+                                        disabled={deletingDept}
                                         onClick={() =>
-                                          void handleConfirmDeleteCategory(cat)
+                                          void handleConfirmDeleteDepartment(dept)
                                         }
-                                        className="inline-flex items-center gap-1 rounded-full bg-terracotta px-3.5 py-1.5 font-semibold text-white transition hover:bg-[#a9663b] disabled:opacity-60"
+                                        className="inline-flex items-center gap-1 rounded-full bg-terracotta px-3.5 py-1.5 font-semibold text-white"
                                       >
-                                        {deletingCategory && (
+                                        {deletingDept && (
                                           <Loader2 className="h-3 w-3 animate-spin" />
                                         )}
-                                        Transfer &amp; Delete
+                                        Confirm Delete
                                       </button>
                                       <button
                                         type="button"
-                                        disabled={deletingCategory}
+                                        disabled={deletingDept}
                                         onClick={() =>
-                                          setDeleteCatTargetId(null)
+                                          setDeleteDeptTargetId(null)
                                         }
                                         className="rounded-full border border-warm-border px-3 py-1.5 font-medium text-stone-ink"
                                       >
@@ -4724,163 +5557,472 @@ export default function AdminClient({
                                       </button>
                                     </div>
                                   </div>
-                                </div>
-                              ) : (
-                                <p className="text-terracotta">
-                                  Add another category first before deleting the
-                                  last non-empty category.
-                                </p>
-                              )
-                            ) : (
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="text-stone-ink">
-                                  Delete empty category &ldquo;{cat.name}
-                                  &rdquo;?
-                                </span>
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={deletingCategory}
-                                    onClick={() =>
-                                      void handleConfirmDeleteCategory(cat)
-                                    }
-                                    className="inline-flex items-center gap-1 rounded-full bg-terracotta px-3.5 py-1.5 font-semibold text-white"
-                                  >
-                                    {deletingCategory && (
-                                      <Loader2 className="h-3 w-3 animate-spin" />
-                                    )}
-                                    Confirm Delete
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={deletingCategory}
-                                    onClick={() => setDeleteCatTargetId(null)}
-                                    className="rounded-full border border-warm-border px-3 py-1.5 font-medium text-stone-ink"
-                                  >
-                                    Cancel
-                                  </button>
-                                </div>
+                                )}
                               </div>
                             )}
                           </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Add Subcategory Form */}
+                  <form
+                    onSubmit={handleAddCategory}
+                    className="mt-5 rounded-3xl border border-warm-border/80 bg-canvas/75 p-4"
+                  >
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-forest">
+                      Add New Subcategory
+                    </p>
+                    <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+                      <input
+                        type="text"
+                        required
+                        minLength={2}
+                        value={newCategoryName}
+                        onChange={(e) => setNewCategoryName(e.target.value)}
+                        placeholder="e.g., Wet Dog Food, Cat Treats, Supplements"
+                        className="rounded-2xl border border-warm-border bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none sm:col-span-5"
+                      />
+                      <select
+                        aria-label="Parent department"
+                        value={newCategoryDeptId}
+                        onChange={(e) => setNewCategoryDeptId(e.target.value)}
+                        className="rounded-2xl border border-warm-border bg-surface px-3 py-2 text-xs font-semibold text-ink focus:border-forest focus:outline-none sm:col-span-3"
+                      >
+                        {sortedDepartments.map((dept) => (
+                          <option key={dept.id} value={dept.id}>
+                            {dept.name}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min={0}
+                        value={newCategoryOrder}
+                        onChange={(e) => setNewCategoryOrder(e.target.value)}
+                        placeholder="Order"
+                        className="rounded-2xl border border-warm-border bg-surface px-3 py-2 text-xs text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none sm:col-span-2"
+                      />
+                      <button
+                        type="submit"
+                        disabled={addingCategory}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-forest px-3 py-2 text-xs font-semibold text-white transition hover:bg-forest-dark disabled:opacity-60 sm:col-span-2"
+                      >
+                        {addingCategory ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Plus className="h-3.5 w-3.5" />
                         )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+                        Add
+                      </button>
+                    </div>
+                  </form>
 
-              {/* 3. Transfer All Products Section */}
-              {categories.length >= 2 && (
-                <div className="mt-5 rounded-3xl border border-bronze/30 bg-muted-surface/50 p-4">
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-bronze">
-                    Transfer All Products Between Categories
-                  </p>
-                  <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-                    <div className="sm:col-span-5">
-                      <label className="mb-1 block text-[11px] font-medium text-stone-ink">
-                        From Category
-                      </label>
+                  {/* Subcategories List */}
+                  <div className="mt-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-bronze">
+                        Subcategories ({sortedCategories.length})
+                      </p>
                       <select
-                        aria-label="From category"
-                        value={transferAllFrom}
-                        onChange={(e) => {
-                          setTransferAllFrom(e.target.value);
-                          setConfirmTransferAll(false);
-                        }}
-                        className="w-full rounded-2xl border border-warm-border bg-surface px-3 py-2 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
+                        aria-label="Filter subcategories by department"
+                        value={subcatDeptFilter}
+                        onChange={(e) => setSubcatDeptFilter(e.target.value)}
+                        className="rounded-full border border-warm-border bg-canvas px-3 py-1 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
                       >
-                        {categories.map((cat) => (
-                          <option key={cat.id} value={cat.name}>
-                            {cat.name} (
-                            {productCountByCategory.get(cat.name) ?? 0})
+                        <option value="all">All Departments</option>
+                        {sortedDepartments.map((dept) => (
+                          <option key={dept.id} value={dept.id}>
+                            {dept.name}
                           </option>
                         ))}
                       </select>
                     </div>
 
-                    <div className="flex items-end justify-center pb-2 text-bronze sm:col-span-2">
-                      <ArrowRight className="h-4 w-4" />
-                    </div>
+                    <div className="mt-2.5 max-h-64 space-y-2.5 overflow-y-auto pr-1">
+                      {sortedCategories
+                        .filter(
+                          (cat) =>
+                            subcatDeptFilter === "all" ||
+                            cat.department_id === subcatDeptFilter
+                        )
+                        .map((cat) => {
+                          const liveCount =
+                            productCountByCategoryId.get(cat.id) ?? 0;
+                          const isRenaming = renamingCategoryId === cat.id;
+                          const isDeletingThis = deleteCatTargetId === cat.id;
+                          const deptName =
+                            departmentById.get(cat.department_id ?? "")?.name ??
+                            "Unassigned";
+                          const otherCategories = sortedCategories.filter(
+                            (c) => c.id !== cat.id
+                          );
 
-                    <div className="sm:col-span-5">
-                      <label className="mb-1 block text-[11px] font-medium text-stone-ink">
-                        To Category
-                      </label>
-                      <select
-                        aria-label="To category"
-                        value={transferAllTo}
-                        onChange={(e) => {
-                          setTransferAllTo(e.target.value);
-                          setConfirmTransferAll(false);
-                        }}
-                        className="w-full rounded-2xl border border-warm-border bg-surface px-3 py-2 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
-                      >
-                        {categories.map((cat) => (
-                          <option key={cat.id} value={cat.name}>
-                            {cat.name} (
-                            {productCountByCategory.get(cat.name) ?? 0})
-                          </option>
-                        ))}
-                      </select>
+                          return (
+                            <div
+                              key={cat.id}
+                              className="rounded-2xl border border-warm-border bg-canvas/65 px-4 py-3"
+                            >
+                              {isRenaming ? (
+                                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                                  <input
+                                    type="text"
+                                    value={renameNameInput}
+                                    onChange={(e) =>
+                                      setRenameNameInput(e.target.value)
+                                    }
+                                    className="flex-1 rounded-xl border border-warm-border bg-surface px-3 py-1.5 text-sm text-ink focus:border-forest focus:outline-none"
+                                  />
+                                  <select
+                                    value={renameDeptIdInput}
+                                    onChange={(e) =>
+                                      setRenameDeptIdInput(e.target.value)
+                                    }
+                                    className="rounded-xl border border-warm-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
+                                  >
+                                    {sortedDepartments.map((d) => (
+                                      <option key={d.id} value={d.id}>
+                                        {d.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={renameOrderInput}
+                                    onChange={(e) =>
+                                      setRenameOrderInput(e.target.value)
+                                    }
+                                    aria-label="Subcategory order"
+                                    className="w-20 rounded-xl border border-warm-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
+                                  />
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={savingRename}
+                                      onClick={() =>
+                                        void handleSaveRenameCategory(cat)
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-full bg-forest px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-forest-dark disabled:opacity-60"
+                                    >
+                                      {savingRename && (
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                      )}
+                                      Save
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={savingRename}
+                                      onClick={() =>
+                                        setRenamingCategoryId(null)
+                                      }
+                                      className="rounded-full border border-warm-border bg-surface px-3 py-1.5 text-xs font-medium text-stone-ink"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-serif text-base font-semibold text-ink">
+                                      {cat.name}
+                                    </span>
+                                    <span className="rounded-full border border-bronze/25 bg-surface px-2.5 py-0.5 text-[11px] font-medium text-bronze">
+                                      {deptName}
+                                    </span>
+                                    <span className="rounded-full border border-warm-border bg-surface px-2 py-0.5 text-[10px] font-medium text-stone-ink">
+                                      #{cat.sort_order ?? cat.display_order ?? 0}
+                                    </span>
+                                    <span className="rounded-full bg-forest/10 px-2.5 py-0.5 text-[11px] font-semibold text-forest">
+                                      {liveCount}{" "}
+                                      {liveCount === 1 ? "product" : "products"}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={togglingCatId === cat.id}
+                                      onClick={() =>
+                                        void handleToggleCategoryActive(cat)
+                                      }
+                                      className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                                        cat.is_active !== false
+                                          ? "border-forest/30 bg-forest/10 text-forest hover:bg-forest/20"
+                                          : "border-warm-border bg-muted-surface text-stone-ink hover:text-ink"
+                                      }`}
+                                    >
+                                      {cat.is_active !== false
+                                        ? "Active"
+                                        : "Hidden"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleStartRenameCategory(cat)
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-full border border-warm-border bg-surface px-3 py-1 text-xs font-medium text-ink transition hover:border-bronze/40"
+                                    >
+                                      <Pencil className="h-3 w-3 text-bronze" />
+                                      Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleOpenDeleteCategory(cat)
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-full border border-terracotta/30 bg-terracotta/5 px-3 py-1 text-xs font-medium text-terracotta transition hover:bg-terracotta/15"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      Delete
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+
+                              {isDeletingThis && (
+                                <div className="mt-3 rounded-2xl border border-terracotta/35 bg-surface p-3 text-xs">
+                                  {liveCount > 0 ? (
+                                    otherCategories.length > 0 ? (
+                                      <div className="space-y-2.5">
+                                        <p className="font-medium text-ink">
+                                          Transfer all {liveCount}{" "}
+                                          {liveCount === 1
+                                            ? "product"
+                                            : "products"}{" "}
+                                          to:
+                                        </p>
+                                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                                          <select
+                                            aria-label={`Target subcategory for ${cat.name}`}
+                                            value={deleteTransferTargetId}
+                                            onChange={(e) =>
+                                              setDeleteTransferTargetId(
+                                                e.target.value
+                                              )
+                                            }
+                                            className="flex-1 rounded-xl border border-warm-border bg-canvas px-3 py-1.5 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
+                                          >
+                                            {otherCategories.map((opt) => (
+                                              <option
+                                                key={opt.id}
+                                                value={opt.id}
+                                              >
+                                                {departmentById.get(
+                                                  opt.department_id ?? ""
+                                                )?.name ?? "Store"}{" "}
+                                                — {opt.name}
+                                              </option>
+                                            ))}
+                                          </select>
+                                          <div className="flex items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              disabled={
+                                                deletingCategory ||
+                                                !deleteTransferTargetId
+                                              }
+                                              onClick={() =>
+                                                void handleConfirmDeleteCategory(
+                                                  cat
+                                                )
+                                              }
+                                              className="inline-flex items-center gap-1 rounded-full bg-terracotta px-3.5 py-1.5 font-semibold text-white transition hover:bg-[#a9663b] disabled:opacity-60"
+                                            >
+                                              {deletingCategory && (
+                                                <Loader2 className="h-3 w-3 animate-spin" />
+                                              )}
+                                              Transfer &amp; Delete
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={deletingCategory}
+                                              onClick={() =>
+                                                setDeleteCatTargetId(null)
+                                              }
+                                              className="rounded-full border border-warm-border px-3 py-1.5 font-medium text-stone-ink"
+                                            >
+                                              Cancel
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <p className="text-terracotta">
+                                        Add another subcategory first before
+                                        deleting this one.
+                                      </p>
+                                    )
+                                  ) : (
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-stone-ink">
+                                        Delete empty subcategory &ldquo;
+                                        {cat.name}&rdquo;?
+                                      </span>
+                                      <div className="flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          disabled={deletingCategory}
+                                          onClick={() =>
+                                            void handleConfirmDeleteCategory(
+                                              cat
+                                            )
+                                          }
+                                          className="inline-flex items-center gap-1 rounded-full bg-terracotta px-3.5 py-1.5 font-semibold text-white"
+                                        >
+                                          {deletingCategory && (
+                                            <Loader2 className="h-3 w-3 animate-spin" />
+                                          )}
+                                          Confirm Delete
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={deletingCategory}
+                                          onClick={() =>
+                                            setDeleteCatTargetId(null)
+                                          }
+                                          className="rounded-full border border-warm-border px-3 py-1.5 font-medium text-stone-ink"
+                                        >
+                                          Cancel
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                     </div>
                   </div>
 
-                  {(() => {
-                    const moveCount =
-                      productCountByCategory.get(transferAllFrom) ?? 0;
-                    const sameCat =
-                      transferAllFrom.trim().toLowerCase() ===
-                      transferAllTo.trim().toLowerCase();
-                    return (
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs text-stone-ink">
-                          {sameCat
-                            ? "Select two different categories to transfer products."
-                            : `${moveCount} ${
-                                moveCount === 1 ? "product" : "products"
-                              } in "${transferAllFrom}" will move to "${transferAllTo}".`}
-                        </p>
-
-                        {!confirmTransferAll ? (
-                          <button
-                            type="button"
-                            disabled={
-                              sameCat || moveCount === 0 || transferringAll
-                            }
-                            onClick={() => setConfirmTransferAll(true)}
-                            className="inline-flex items-center gap-1.5 rounded-full border border-forest/35 bg-surface px-4 py-1.5 text-xs font-semibold text-forest transition hover:bg-forest hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                  {/* Transfer All Products Section */}
+                  {sortedCategories.length >= 2 && (
+                    <div className="mt-5 rounded-3xl border border-bronze/30 bg-muted-surface/50 p-4">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-bronze">
+                        Transfer All Products Between Subcategories
+                      </p>
+                      <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+                        <div className="sm:col-span-5">
+                          <label className="mb-1 block text-[11px] font-medium text-stone-ink">
+                            From Subcategory
+                          </label>
+                          <select
+                            aria-label="From subcategory"
+                            value={transferAllFromId}
+                            onChange={(e) => {
+                              setTransferAllFromId(e.target.value);
+                              setConfirmTransferAll(false);
+                            }}
+                            className="w-full rounded-2xl border border-warm-border bg-surface px-3 py-2 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
                           >
-                            <ArrowRight className="h-3.5 w-3.5" />
-                            Transfer All Products
-                          </button>
-                        ) : (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={transferringAll}
-                              onClick={() => void handleTransferAllProducts()}
-                              className="inline-flex items-center gap-1 rounded-full bg-forest px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-forest-dark disabled:opacity-60"
-                            >
-                              {transferringAll && (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              )}
-                              Confirm Move ({moveCount})
-                            </button>
-                            <button
-                              type="button"
-                              disabled={transferringAll}
-                              onClick={() => setConfirmTransferAll(false)}
-                              className="rounded-full border border-warm-border bg-surface px-3 py-1.5 text-xs font-medium text-stone-ink"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        )}
+                            {sortedCategories.map((cat) => (
+                              <option key={cat.id} value={cat.id}>
+                                {departmentById.get(cat.department_id ?? "")
+                                  ?.name ?? "Store"}{" "}
+                                — {cat.name} (
+                                {productCountByCategoryId.get(cat.id) ?? 0})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="flex items-end justify-center pb-2 text-bronze sm:col-span-2">
+                          <ArrowRight className="h-4 w-4" />
+                        </div>
+
+                        <div className="sm:col-span-5">
+                          <label className="mb-1 block text-[11px] font-medium text-stone-ink">
+                            To Subcategory
+                          </label>
+                          <select
+                            aria-label="To subcategory"
+                            value={transferAllToId}
+                            onChange={(e) => {
+                              setTransferAllToId(e.target.value);
+                              setConfirmTransferAll(false);
+                            }}
+                            className="w-full rounded-2xl border border-warm-border bg-surface px-3 py-2 text-xs font-semibold text-ink focus:border-forest focus:outline-none"
+                          >
+                            {sortedCategories.map((cat) => (
+                              <option key={cat.id} value={cat.id}>
+                                {departmentById.get(cat.department_id ?? "")
+                                  ?.name ?? "Store"}{" "}
+                                — {cat.name} (
+                                {productCountByCategoryId.get(cat.id) ?? 0})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
-                    );
-                  })()}
-                </div>
+
+                      {(() => {
+                        const moveCount =
+                          productCountByCategoryId.get(transferAllFromId) ?? 0;
+                        const sameCat = transferAllFromId === transferAllToId;
+                        const fromLabel =
+                          categories.find((c) => c.id === transferAllFromId)
+                            ?.name ?? "";
+                        const toLabel =
+                          categories.find((c) => c.id === transferAllToId)
+                            ?.name ?? "";
+                        return (
+                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs text-stone-ink">
+                              {sameCat
+                                ? "Select two different subcategories to transfer products."
+                                : `${moveCount} ${
+                                    moveCount === 1 ? "product" : "products"
+                                  } in "${fromLabel}" will move to "${toLabel}".`}
+                            </p>
+
+                            {!confirmTransferAll ? (
+                              <button
+                                type="button"
+                                disabled={
+                                  sameCat || moveCount === 0 || transferringAll
+                                }
+                                onClick={() => setConfirmTransferAll(true)}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-forest/35 bg-surface px-4 py-1.5 text-xs font-semibold text-forest transition hover:bg-forest hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                <ArrowRight className="h-3.5 w-3.5" />
+                                Transfer All Products
+                              </button>
+                            ) : (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={transferringAll}
+                                  onClick={() =>
+                                    void handleTransferAllProducts()
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-full bg-forest px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-forest-dark disabled:opacity-60"
+                                >
+                                  {transferringAll && (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  )}
+                                  Confirm Move ({moveCount})
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={transferringAll}
+                                  onClick={() => setConfirmTransferAll(false)}
+                                  className="rounded-full border border-warm-border bg-surface px-3 py-1.5 text-xs font-medium text-stone-ink"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>,

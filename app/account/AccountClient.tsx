@@ -56,10 +56,12 @@ export interface OrderItemSnapshot {
   quantity: number;
   department?: Product["department"];
   category?: Product["category"];
-  shortDescription?: string;
-  specialty?: string;
-  minAgeYears?: number;
-  maxAgeYears?: number;
+  shortDescription?: string | null;
+  specialty?: string | null;
+  minAgeYears?: number | null;
+  maxAgeYears?: number | null;
+  ageMinUnit?: Product["ageMinUnit"];
+  ageMaxUnit?: Product["ageMaxUnit"];
   lifeStage?: Product["lifeStage"];
   budgetTier?: Product["budgetTier"];
   tag?: string;
@@ -182,6 +184,11 @@ function formatBudgetTierLabel(tier: string): string {
 }
 
 function toCartProduct(item: OrderItemSnapshot): Product {
+  const parseAge = (val: unknown): number | null => {
+    if (val === null || val === undefined || val === "") return null;
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
   return {
     id: item.id,
     name: item.name,
@@ -189,13 +196,14 @@ function toCartProduct(item: OrderItemSnapshot): Product {
     category: item.category ?? "Food",
     price: Number(item.price),
     unit: item.unit ?? "1 pack",
-    shortDescription:
-      item.shortDescription ?? "Reordered from your Pets & Human history.",
-    specialty: item.specialty ?? "Curated wellness pick",
-    minAgeYears: Number(item.minAgeYears ?? 0),
-    maxAgeYears: Number(item.maxAgeYears ?? 99),
-    lifeStage: item.lifeStage ?? "all",
-    budgetTier: item.budgetTier ?? "mid",
+    shortDescription: item.shortDescription ?? null,
+    specialty: item.specialty ?? null,
+    minAgeYears: parseAge(item.minAgeYears),
+    maxAgeYears: parseAge(item.maxAgeYears),
+    ageMinUnit: item.ageMinUnit ?? null,
+    ageMaxUnit: item.ageMaxUnit ?? null,
+    lifeStage: item.lifeStage ?? null,
+    budgetTier: item.budgetTier ?? null,
     tag: item.tag,
     image: item.image ?? "",
   };

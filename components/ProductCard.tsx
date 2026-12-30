@@ -11,6 +11,8 @@ import {
   Star,
 } from "lucide-react";
 import {
+  cleanOptionalText,
+  formatAgeRange,
   getEffectivePrice,
   normalizeImageList,
   type Product,
@@ -21,11 +23,16 @@ import ProductDetailModal from "./ProductDetailModal";
 interface ProductCardProps {
   product: Product;
   badgeLabel?: string;
+  aboveFold?: boolean;
 }
 
 const subscribeNoop = () => () => {};
 
-export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
+export default function ProductCard({
+  product,
+  badgeLabel,
+  aboveFold = false,
+}: ProductCardProps) {
   const { items, addToCart } = useCart();
   const [justAdded, setJustAdded] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
@@ -106,10 +113,13 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
     setTimeout(() => setJustAdded(false), 1100);
   };
 
-  const ageLabel =
-    product.department === "dogs" || product.department === "cats"
-      ? `${product.minAgeYears}–${product.maxAgeYears} yrs`
-      : null;
+  const ageLabel = formatAgeRange({
+    minAge: product.minAgeYears,
+    minUnit: product.ageMinUnit,
+    maxAge: product.maxAgeYears,
+    maxUnit: product.ageMaxUnit,
+  });
+  const shortDescription = cleanOptionalText(product.shortDescription);
 
   const topTag = badgeLabel ?? product.tag;
 
@@ -181,6 +191,7 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
                 src={currentCardPhoto}
                 alt={product.name}
                 fill
+                loading={aboveFold ? "eager" : "lazy"}
                 sizes="(max-width: 640px) 100vw, (max-width: 1380px) 50vw, 33vw"
                 onError={() =>
                   setFailedPhotoUrls((prev) => ({
@@ -326,6 +337,7 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
                     src={currentCardPhoto}
                     alt={`${product.name} photo ${safePhotoIdx + 1}`}
                     fill
+                    loading={aboveFold ? "eager" : "lazy"}
                     sizes="(max-width: 640px) 80vw, (max-width: 1380px) 40vw, 28vw"
                     onError={() =>
                       setFailedPhotoUrls((prev) => ({
@@ -354,7 +366,9 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
               {ageLabel && (
                 <>
                   <span>·</span>
-                  <span>Ages {ageLabel}</span>
+                  <span>
+                    {ageLabel.startsWith("Up to ") ? ageLabel : `Ages ${ageLabel}`}
+                  </span>
                 </>
               )}
             </div>
@@ -391,9 +405,11 @@ export default function ProductCard({ product, badgeLabel }: ProductCardProps) {
               )}
             </button>
 
-            <p className="mt-2 line-clamp-2 text-sm leading-relaxed text-stone-ink">
-              {product.shortDescription}
-            </p>
+            {shortDescription && (
+              <p className="mt-2 line-clamp-2 whitespace-normal wrap-break-word text-sm leading-relaxed text-stone-ink">
+                {shortDescription}
+              </p>
+            )}
 
             {colors.length > 0 && (
               <div className="mt-3.5 flex flex-wrap items-center gap-2">

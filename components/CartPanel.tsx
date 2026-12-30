@@ -15,6 +15,7 @@ import Script from "next/script";
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronUp,
   Download,
   FileText,
   Loader2,
@@ -31,7 +32,7 @@ import { createClient } from "@/lib/supabase/client";
 import { revalidateStoreAndAdmin } from "@/app/admin/actions";
 
 interface CartPanelProps {
-  variant?: "sidebar" | "drawer" | "global";
+  variant?: "floating" | "sidebar" | "drawer" | "global";
   onClose?: () => void;
 }
 
@@ -64,11 +65,11 @@ function ensureRazorpayLoaded(): Promise<boolean> {
 }
 
 export default function CartPanel({
-  variant = "sidebar",
+  variant = "floating",
   onClose,
 }: CartPanelProps) {
-  const router = useRouter();
   const pathname = usePathname();
+  const router = useRouter();
   const {
     items,
     itemCount,
@@ -82,6 +83,7 @@ export default function CartPanel({
     clearCart,
   } = useCart();
 
+  const [isOpen, setIsOpen] = useState(false);
   const [showCheckoutModal, setShowCheckoutModal] = useState(false);
   const [orderPlaced, setOrderPlaced] = useState(false);
   const [orderConfirmedBanner, setOrderConfirmedBanner] = useState(false);
@@ -206,7 +208,13 @@ export default function CartPanel({
     () => false
   );
 
-  const shouldLockScroll = variant === "drawer" || showCheckoutModal;
+  const shouldLockScroll =
+    variant === "drawer" ||
+    showCheckoutModal ||
+    (variant === "floating" &&
+      isOpen &&
+      typeof window !== "undefined" &&
+      window.innerWidth < 640);
 
   useEffect(() => {
     if (!shouldLockScroll) return;
@@ -216,6 +224,33 @@ export default function CartPanel({
       document.body.style.overflow = previousOverflow;
     };
   }, [shouldLockScroll]);
+
+  useEffect(() => {
+    if (variant !== "floating") return;
+
+    const handleOpenCart = () => setIsOpen(true);
+    const syncHash = () => {
+      if (window.location.hash === "#cart") {
+        setIsOpen(true);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isOpen && !showCheckoutModal && !placingOrder) {
+        setIsOpen(false);
+        onClose?.();
+      }
+    };
+
+    syncHash();
+    window.addEventListener("pnh:open-cart", handleOpenCart);
+    window.addEventListener("hashchange", syncHash);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("pnh:open-cart", handleOpenCart);
+      window.removeEventListener("hashchange", syncHash);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [variant, isOpen, showCheckoutModal, placingOrder, onClose]);
 
   const getCheckoutReturnPath = () => {
     if (pathname === "/store" && typeof window !== "undefined") {
@@ -234,9 +269,11 @@ export default function CartPanel({
     const params = new URLSearchParams(window.location.search);
     if (params.get("checkout") !== "1") return;
 
-    const isDesktop = window.innerWidth >= 1024;
-    if (variant === "sidebar" && !isDesktop) return;
-    if (variant === "drawer" && isDesktop) return;
+    if (variant !== "floating") {
+      const isDesktop = window.innerWidth >= 1024;
+      if (variant === "sidebar" && !isDesktop) return;
+      if (variant === "drawer" && isDesktop) return;
+    }
 
     checkoutResumeHandledRef.current = true;
     params.delete("checkout");
@@ -245,6 +282,9 @@ export default function CartPanel({
 
     if (userId && items.length > 0) {
       queueMicrotask(() => {
+        if (variant === "floating") {
+          setIsOpen(true);
+        }
         setOrderPlaced(false);
         setConfirmedOrderRef(null);
         setConfirmedOrderId(null);
@@ -462,17 +502,30 @@ export default function CartPanel({
   };
 
   const containerClasses =
-    variant === "drawer"
-      ? "flex max-h-[85vh] flex-col overflow-hidden rounded-t-4xl border border-warm-border bg-surface shadow-2xl sm:rounded-4xl"
-      : "flex flex-col overflow-hidden rounded-4xl border border-warm-border bg-surface shadow-sm lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)]";
+    variant === "floating"
+      ? "flex max-h-[min(80vh,620px)] flex-col overflow-hidden rounded-t-4xl border border-warm-border bg-surface shadow-2xl sm:rounded-4xl"
+      : variant === "drawer"
+        ? "flex max-h-[85vh] flex-col overflow-hidden rounded-t-4xl border border-warm-border bg-surface shadow-2xl sm:rounded-4xl"
+        : "flex flex-col overflow-hidden rounded-4xl border border-warm-border bg-surface shadow-sm lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)]";
 
   if (variant === "global") {
     return null;
   }
 
+  const handleCloseFloatingPanel = () => {
+    setIsOpen(false);
+    onClose?.();
+  };
+
   const cartAside = (
     <aside
-      id={variant === "sidebar" ? "cart-sidebar" : "cart-drawer"}
+      id={
+        variant === "sidebar"
+          ? "cart-sidebar"
+          : variant === "drawer"
+            ? "cart-drawer"
+            : "cart-floating-panel"
+      }
       aria-label="Shopping Cart"
       className={containerClasses}
     >
@@ -504,11 +557,13 @@ export default function CartPanel({
               Clear
             </button>
           )}
-          {onClose && (
+          {(variant === "floating" || onClose) && (
             <button
               type="button"
-              onClick={onClose}
-              aria-label="Close cart drawer"
+              onClick={
+                variant === "floating" ? handleCloseFloatingPanel : onClose
+              }
+              aria-label="Close cart panel"
               className="flex h-8 w-8 items-center justify-center rounded-full bg-surface text-ink shadow-xs transition hover:bg-muted-surface"
             >
               <X className="h-4 w-4" />
@@ -1061,6 +1116,114 @@ export default function CartPanel({
               document.body
             )
           : null}
+        {checkoutModal}
+      </>
+    );
+  }
+
+  if (variant === "floating") {
+    return (
+      <>
+        <Script
+          src="https://checkout.razorpay.com/v1/checkout.js"
+          strategy="lazyOnload"
+        />
+
+        {/* Collapsed Floating Pill (Desktop sm+) + Compact Bottom Bar (Mobile < sm) */}
+        <div className={isOpen ? "hidden" : "block"}>
+          {/* Desktop & Tablet Floating Bottom-Right Widget */}
+          <button
+            type="button"
+            data-testid="floating-cart-trigger"
+            onClick={() => setIsOpen(true)}
+            className="fixed bottom-5 right-5 z-40 hidden items-center gap-3 rounded-full border border-forest/25 bg-surface/95 px-4 py-2.5 shadow-[0_14px_34px_rgba(35,31,26,0.14)] backdrop-blur-md transition hover:border-forest hover:shadow-xl sm:inline-flex"
+          >
+            <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-forest text-white">
+              <ShoppingBag className="h-4 w-4" />
+              {itemCount > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-terracotta px-1 text-[10px] font-semibold text-white">
+                  {itemCount}
+                </span>
+              )}
+            </div>
+            <div className="text-left">
+              <p className="text-[11px] font-medium leading-none text-stone-ink">
+                {itemCount === 0
+                  ? "Your Cart"
+                  : `${itemCount} ${itemCount === 1 ? "item" : "items"}`}
+              </p>
+              <p className="mt-1 font-serif text-base font-semibold leading-none text-ink">
+                ₹{total.toLocaleString("en-IN")}
+              </p>
+            </div>
+            <ChevronUp className="h-4 w-4 text-forest" />
+          </button>
+
+          {/* Mobile Compact Sticky Bottom Cart Bar (< sm) */}
+          <div className="fixed inset-x-0 bottom-0 z-40 border-t border-warm-border bg-surface/95 px-4 py-3 shadow-[0_-8px_30px_rgba(35,31,26,0.10)] backdrop-blur-md sm:hidden">
+            <div className="mx-auto flex max-w-3xl items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-forest text-white">
+                  <ShoppingBag className="h-4 w-4" />
+                  {itemCount > 0 && (
+                    <span className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-terracotta px-1 text-[10px] font-semibold text-white">
+                      {itemCount}
+                    </span>
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-medium text-stone-ink">
+                    {itemCount === 0
+                      ? "Your basket is empty"
+                      : `${itemCount} ${itemCount === 1 ? "item" : "items"} in cart`}
+                  </p>
+                  <div className="flex items-baseline gap-2">
+                    <span className="font-serif text-lg font-semibold leading-tight text-ink">
+                      ₹{total.toLocaleString("en-IN")}
+                    </span>
+                    {discountAmount > 0 && (
+                      <span className="truncate text-[11px] font-medium text-forest">
+                        Saved ₹{discountAmount.toLocaleString("en-IN")}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsOpen(true)}
+                className="shrink-0 rounded-full bg-forest px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-forest-dark"
+              >
+                {itemCount > 0 ? "View Cart" : "Open Cart"}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Mobile Backdrop for Expanded Floating Cart (< sm) */}
+        <div
+          aria-hidden="true"
+          onClick={handleCloseFloatingPanel}
+          className={
+            isOpen
+              ? "fixed inset-0 z-40 bg-black/45 backdrop-blur-xs sm:hidden"
+              : "hidden"
+          }
+        />
+
+        {/* Scrollable Floating Cart Panel (toggled via CSS to preserve checkout/bill state) */}
+        <div
+          aria-hidden={!isOpen}
+          className={
+            isOpen
+              ? "fixed inset-x-2 bottom-2 z-50 sm:inset-x-auto sm:bottom-5 sm:right-5 sm:w-[25.5rem]"
+              : "hidden"
+          }
+        >
+          {cartAside}
+        </div>
+
         {checkoutModal}
       </>
     );

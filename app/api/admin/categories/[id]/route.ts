@@ -1,10 +1,11 @@
 import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
-import { buildCategorySlug } from "@/data/products";
+import { buildCategorySlug, type ProductCategoryRecord } from "@/data/products";
 import { requireVerifiedAdmin } from "@/lib/admin-2fa";
 import {
-  findCategoryByName,
-  normalizeCategoryDepartment,
+  findCategoryById,
+  findDepartmentById,
+  legacyScopeFromDepartmentSlug,
 } from "@/lib/admin-categories";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -20,15 +21,17 @@ export async function PATCH(
     const categoryId = (id ?? "").trim();
     if (!categoryId) {
       return NextResponse.json(
-        { error: "Invalid category ID." },
+        { error: "Invalid subcategory ID." },
         { status: 400 }
       );
     }
 
     const body = (await req.json().catch(() => null)) as {
       name?: unknown;
-      department?: unknown;
+      department_id?: unknown;
+      sort_order?: unknown;
       display_order?: unknown;
+      is_active?: unknown;
     } | null;
 
     if (!body) {
@@ -39,48 +42,65 @@ export async function PATCH(
     }
 
     const adminSupabase = createAdminClient();
-    const { data: existing, error: fetchErr } = await adminSupabase
-      .from("product_categories")
-      .select("id, name, slug, department, display_order")
-      .eq("id", categoryId)
-      .maybeSingle();
-
-    if (fetchErr) {
-      return NextResponse.json({ error: fetchErr.message }, { status: 500 });
-    }
+    const existing = await findCategoryById(adminSupabase, categoryId);
     if (!existing) {
       return NextResponse.json(
-        { error: "Category not found." },
+        { error: "Subcategory not found." },
         { status: 404 }
       );
     }
 
+    const targetDeptId =
+      typeof body.department_id === "string" && body.department_id.trim()
+        ? body.department_id.trim()
+        : (existing.department_id ?? "");
+
+    const targetDept = targetDeptId
+      ? await findDepartmentById(adminSupabase, targetDeptId)
+      : null;
+
+    if (!targetDept) {
+      return NextResponse.json(
+        { error: "Target parent department not found." },
+        { status: 400 }
+      );
+    }
+
+    const nextName =
+      "name" in body && typeof body.name === "string"
+        ? body.name.trim()
+        : existing.name;
+
+    if ("name" in body && nextName.length < 2) {
+      return NextResponse.json(
+        { error: "Subcategory name must be at least 2 characters." },
+        { status: 400 }
+      );
+    }
+
+    const nextSlug = buildCategorySlug(nextName);
+    if (!nextSlug) {
+      return NextResponse.json(
+        { error: "Subcategory name must contain letters or numbers." },
+        { status: 400 }
+      );
+    }
+
     const updatePayload: Record<string, unknown> = {};
-    let nextName = existing.name;
+    const deptChanged = targetDept.id !== existing.department_id;
+    const nameChanged = nextName !== existing.name;
 
-    if ("name" in body) {
-      const trimmed = typeof body.name === "string" ? body.name.trim() : "";
-      if (trimmed.length < 2 || trimmed.length > 60) {
-        return NextResponse.json(
-          { error: "Category name must be between 2 and 60 characters." },
-          { status: 400 }
-        );
-      }
-      const nextSlug = buildCategorySlug(trimmed);
-      if (!nextSlug) {
-        return NextResponse.json(
-          { error: "Category name must contain letters or numbers." },
-          { status: 400 }
-        );
-      }
-
+    if (nameChanged || deptChanged) {
       const { data: otherRows } = await adminSupabase
         .from("product_categories")
         .select("id, name, slug")
+        .eq("department_id", targetDept.id)
         .neq("id", categoryId);
 
-      const lower = trimmed.toLowerCase();
-      const dup = ((otherRows ?? []) as { id: string; name: string; slug: string }[]).find(
+      const lower = nextName.toLowerCase();
+      const dup = (
+        (otherRows ?? []) as { id: string; name: string; slug: string }[]
+      ).find(
         (r) =>
           (r.name ?? "").trim().toLowerCase() === lower ||
           (r.slug ?? "").trim().toLowerCase() === nextSlug
@@ -88,36 +108,47 @@ export async function PATCH(
 
       if (dup) {
         return NextResponse.json(
-          { error: `Category "${dup.name}" already exists.` },
+          {
+            error: `Subcategory "${dup.name}" already exists in ${targetDept.name}.`,
+          },
           { status: 409 }
         );
       }
+    }
 
-      nextName = trimmed;
-      updatePayload.name = trimmed;
+    if ("name" in body) {
+      updatePayload.name = nextName;
       updatePayload.slug = nextSlug;
     }
 
-    if ("department" in body) {
-      const dept = normalizeCategoryDepartment(body.department, "both");
-      if (!dept) {
-        return NextResponse.json(
-          { error: "Invalid department scope. Use pets, humans, or both." },
-          { status: 400 }
-        );
-      }
-      updatePayload.department = dept;
+    if (deptChanged) {
+      updatePayload.department_id = targetDept.id;
+      updatePayload.department = legacyScopeFromDepartmentSlug(targetDept.slug);
     }
 
-    if ("display_order" in body) {
-      const orderNum = Number(body.display_order);
+    if ("sort_order" in body || "display_order" in body) {
+      const rawOrder =
+        "sort_order" in body ? body.sort_order : body.display_order;
+      const orderNum = Number(rawOrder);
       if (!Number.isFinite(orderNum) || orderNum < 0) {
         return NextResponse.json(
-          { error: "Display order must be 0 or greater." },
+          { error: "Sort order must be 0 or greater." },
           { status: 400 }
         );
       }
-      updatePayload.display_order = Math.round(orderNum);
+      const cleanOrder = Math.round(orderNum);
+      updatePayload.sort_order = cleanOrder;
+      updatePayload.display_order = cleanOrder;
+    }
+
+    if ("is_active" in body) {
+      if (typeof body.is_active !== "boolean") {
+        return NextResponse.json(
+          { error: "is_active must be a boolean." },
+          { status: 400 }
+        );
+      }
+      updatePayload.is_active = body.is_active;
     }
 
     if (Object.keys(updatePayload).length === 0) {
@@ -131,33 +162,44 @@ export async function PATCH(
       .from("product_categories")
       .update(updatePayload)
       .eq("id", categoryId)
-      .select("id, name, slug, department, display_order, created_at")
+      .select(
+        "id, department_id, name, slug, department, display_order, sort_order, is_active, created_at"
+      )
       .single();
 
     if (updateErr || !updatedCat) {
       return NextResponse.json(
-        { error: updateErr?.message || "Failed to update category." },
+        { error: updateErr?.message || "Failed to update subcategory." },
         { status: updateErr?.code === "23505" ? 409 : 400 }
       );
     }
 
     let updatedProductsCount = 0;
-    if (nextName !== existing.name) {
+    if (nameChanged || deptChanged) {
+      const productSync: Record<string, unknown> = {
+        category: nextName,
+        department_id: targetDept.id,
+        department: targetDept.slug,
+      };
       const { data: movedRows, error: moveErr } = await adminSupabase
         .from("products")
-        .update({ category: nextName })
-        .eq("category", existing.name)
+        .update(productSync)
+        .eq("category_id", categoryId)
         .select("id");
 
       if (moveErr) {
-        // Roll back category rename so products and categories stay consistent
         await adminSupabase
           .from("product_categories")
-          .update({ name: existing.name, slug: existing.slug })
+          .update({
+            name: existing.name,
+            slug: existing.slug,
+            department_id: existing.department_id,
+            department: existing.department,
+          })
           .eq("id", categoryId);
         return NextResponse.json(
           {
-            error: `Failed updating products to renamed category: ${moveErr.message}`,
+            error: `Failed updating products to renamed subcategory: ${moveErr.message}`,
           },
           { status: 500 }
         );
@@ -168,7 +210,7 @@ export async function PATCH(
     const { count } = await adminSupabase
       .from("products")
       .select("id", { count: "exact", head: true })
-      .eq("category", nextName);
+      .eq("category_id", categoryId);
 
     revalidatePath("/admin");
     revalidatePath("/store");
@@ -177,13 +219,13 @@ export async function PATCH(
     return NextResponse.json({
       ok: true,
       category: { ...updatedCat, productCount: count ?? 0 },
-      renamedFrom: nextName !== existing.name ? existing.name : null,
+      renamedFrom: nameChanged ? existing.name : null,
       updatedProductsCount,
     });
   } catch (err) {
     console.error("Error in PATCH /api/admin/categories/[id]:", err);
     return NextResponse.json(
-      { error: "Unexpected error updating category." },
+      { error: "Unexpected error updating subcategory." },
       { status: 500 }
     );
   }
@@ -201,33 +243,30 @@ export async function DELETE(
     const categoryId = (id ?? "").trim();
     if (!categoryId) {
       return NextResponse.json(
-        { error: "Invalid category ID." },
+        { error: "Invalid subcategory ID." },
         { status: 400 }
       );
     }
 
     const url = new URL(req.url);
     const body = (await req.json().catch(() => null)) as {
+      transferToCategoryId?: unknown;
       transferTo?: unknown;
     } | null;
-    const rawTransferTo =
+    const rawTargetId =
+      typeof body?.transferToCategoryId === "string"
+        ? body.transferToCategoryId.trim()
+        : (url.searchParams.get("transferToCategoryId") ?? "").trim();
+    const rawTargetLegacy =
       typeof body?.transferTo === "string"
         ? body.transferTo.trim()
         : (url.searchParams.get("transferTo") ?? "").trim();
 
     const adminSupabase = createAdminClient();
-    const { data: existing, error: fetchErr } = await adminSupabase
-      .from("product_categories")
-      .select("id, name")
-      .eq("id", categoryId)
-      .maybeSingle();
-
-    if (fetchErr) {
-      return NextResponse.json({ error: fetchErr.message }, { status: 500 });
-    }
+    const existing = await findCategoryById(adminSupabase, categoryId);
     if (!existing) {
       return NextResponse.json(
-        { error: "Category not found." },
+        { error: "Subcategory not found." },
         { status: 404 }
       );
     }
@@ -235,45 +274,65 @@ export async function DELETE(
     const { count, error: countErr } = await adminSupabase
       .from("products")
       .select("id", { count: "exact", head: true })
-      .eq("category", existing.name);
+      .eq("category_id", categoryId);
 
     if (countErr) {
       return NextResponse.json({ error: countErr.message }, { status: 500 });
     }
 
     const productCount = count ?? 0;
-    let resolvedTransferTarget: string | null = null;
+    let transferredToCategoryId: string | null = null;
+    let transferredToName: string | null = null;
+    let transferredToDeptId: string | null = null;
+    let transferredToDeptSlug: string | null = null;
 
     if (productCount > 0) {
-      if (
-        !rawTransferTo ||
-        rawTransferTo.toLowerCase() === existing.name.trim().toLowerCase()
-      ) {
+      let targetCat: ProductCategoryRecord | null = rawTargetId
+        ? await findCategoryById(adminSupabase, rawTargetId)
+        : null;
+
+      if (!targetCat && rawTargetLegacy && existing.department_id) {
+        const { data: sameDeptMatch } = await adminSupabase
+          .from("product_categories")
+          .select(
+            "id, department_id, name, slug, department, display_order, sort_order, is_active, created_at"
+          )
+          .eq("department_id", existing.department_id)
+          .eq("name", rawTargetLegacy)
+          .maybeSingle();
+        targetCat = (sameDeptMatch as ProductCategoryRecord | null) ?? null;
+      }
+
+      if (!targetCat || targetCat.id === existing.id) {
         return NextResponse.json(
           {
             error:
-              "Category still has products. Choose a target category to transfer them first.",
+              "Subcategory still has products. Choose a target subcategory to transfer them first.",
             productCount,
           },
           { status: 409 }
         );
       }
 
-      const targetCategory = await findCategoryByName(
-        adminSupabase,
-        rawTransferTo
-      );
-      if (!targetCategory || targetCategory.id === existing.id) {
+      const targetDept = targetCat.department_id
+        ? await findDepartmentById(adminSupabase, targetCat.department_id)
+        : null;
+      if (!targetDept) {
         return NextResponse.json(
-          { error: "Selected target category does not exist." },
+          { error: "Target subcategory's parent department not found." },
           { status: 400 }
         );
       }
 
       const { error: moveErr } = await adminSupabase
         .from("products")
-        .update({ category: targetCategory.name })
-        .eq("category", existing.name);
+        .update({
+          category_id: targetCat.id,
+          category: targetCat.name,
+          department_id: targetDept.id,
+          department: targetDept.slug,
+        })
+        .eq("category_id", categoryId);
 
       if (moveErr) {
         return NextResponse.json(
@@ -282,7 +341,10 @@ export async function DELETE(
         );
       }
 
-      resolvedTransferTarget = targetCategory.name;
+      transferredToCategoryId = targetCat.id;
+      transferredToName = targetCat.name;
+      transferredToDeptId = targetDept.id;
+      transferredToDeptSlug = targetDept.slug;
     }
 
     const { error: deleteErr } = await adminSupabase
@@ -301,13 +363,17 @@ export async function DELETE(
     return NextResponse.json({
       ok: true,
       deletedCategory: existing.name,
-      transferredTo: resolvedTransferTarget,
+      deletedCategoryId: existing.id,
+      transferredTo: transferredToName,
+      transferredToCategoryId,
+      transferredToDepartmentId: transferredToDeptId,
+      transferredToDepartmentSlug: transferredToDeptSlug,
       transferredCount: productCount,
     });
   } catch (err) {
     console.error("Error in DELETE /api/admin/categories/[id]:", err);
     return NextResponse.json(
-      { error: "Unexpected error deleting category." },
+      { error: "Unexpected error deleting subcategory." },
       { status: 500 }
     );
   }

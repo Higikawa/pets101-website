@@ -1,20 +1,28 @@
 import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
+import {
+  cleanOptionalText,
+  normalizeColorOptions,
+  normalizeImageList,
+} from "@/data/products";
 import { requireVerifiedAdmin } from "@/lib/admin-2fa";
-import { findCategoryByName } from "@/lib/admin-categories";
+import {
+  findCategoryById,
+  findCategoryByNameAndDepartment,
+  findDepartmentById,
+  findDepartmentBySlug,
+} from "@/lib/admin-categories";
+import {
+  ADMIN_PRODUCT_SELECT_COLS,
+  OPTIONAL_PRODUCT_TEXT_FIELDS,
+  VALID_BUDGET_TIERS,
+  VALID_LIFE_STAGES,
+  isProductMigrationPendingError,
+  parseOptionalAgeBound,
+  parseOptionalEnum,
+  validateAgeRangePair,
+} from "@/lib/admin-product-validation";
 import { createAdminClient } from "@/lib/supabase/admin";
-
-const PRODUCT_SELECT_COLS =
-  "id, name, department, category, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at";
-
-const VALID_DEPARTMENTS = new Set([
-  "dogs",
-  "cats",
-  "birds-small",
-  "human-wellness",
-]);
-const VALID_LIFE_STAGES = new Set(["all", "puppy-kitten", "adult", "senior"]);
-const VALID_BUDGET_TIERS = new Set(["low", "mid", "premium"]);
 
 function buildProductSlugId(name: string): string {
   const baseSlug = name
@@ -43,30 +51,72 @@ export async function POST(req: Request) {
     }
 
     const name = typeof body.name === "string" ? body.name.trim() : "";
-    const department =
+    const departmentIdRaw =
+      typeof body.department_id === "string" ? body.department_id.trim() : "";
+    const departmentSlugRaw =
       typeof body.department === "string" ? body.department.trim() : "";
-    const category =
+    const categoryIdRaw =
+      typeof body.category_id === "string" ? body.category_id.trim() : "";
+    const categoryNameRaw =
       typeof body.category === "string" ? body.category.trim() : "";
     const unit = typeof body.unit === "string" ? body.unit.trim() : "";
     const price = Number(body.price);
     const stockQuantity = Number(body.stock_quantity);
     const discountPercent =
-      body.discount_percent === undefined || body.discount_percent === null || body.discount_percent === ""
+      body.discount_percent === undefined ||
+      body.discount_percent === null ||
+      body.discount_percent === ""
         ? 0
         : Number(body.discount_percent);
-    const minAgeYears =
-      body.min_age_years === undefined || body.min_age_years === null || body.min_age_years === ""
-        ? 0
-        : Number(body.min_age_years);
-    const maxAgeYears =
-      body.max_age_years === undefined || body.max_age_years === null || body.max_age_years === ""
-        ? 99
-        : Number(body.max_age_years);
+
+    const minAgeRes = parseOptionalAgeBound(
+      body.min_age_years,
+      body.age_min_unit,
+      "Minimum age"
+    );
+    if (!minAgeRes.ok) {
+      return NextResponse.json({ error: minAgeRes.error }, { status: 400 });
+    }
+    const maxAgeRes = parseOptionalAgeBound(
+      body.max_age_years,
+      body.age_max_unit,
+      "Maximum age"
+    );
+    if (!maxAgeRes.ok) {
+      return NextResponse.json({ error: maxAgeRes.error }, { status: 400 });
+    }
+    const pairCheck = validateAgeRangePair(
+      minAgeRes.value,
+      minAgeRes.unit,
+      maxAgeRes.value,
+      maxAgeRes.unit
+    );
+    if (!pairCheck.ok) {
+      return NextResponse.json({ error: pairCheck.error }, { status: 400 });
+    }
+
+    const lifeStageRes = parseOptionalEnum(
+      body.life_stage,
+      VALID_LIFE_STAGES,
+      "life stage"
+    );
+    if (!lifeStageRes.ok) {
+      return NextResponse.json({ error: lifeStageRes.error }, { status: 400 });
+    }
+
+    const budgetTierRes = parseOptionalEnum(
+      body.budget_tier,
+      VALID_BUDGET_TIERS,
+      "budget tier"
+    );
+    if (!budgetTierRes.ok) {
+      return NextResponse.json({ error: budgetTierRes.error }, { status: 400 });
+    }
 
     if (
       !name ||
-      !VALID_DEPARTMENTS.has(department) ||
-      !category ||
+      (!departmentIdRaw && !departmentSlugRaw) ||
+      (!categoryIdRaw && !categoryNameRaw) ||
       !unit ||
       !Number.isFinite(price) ||
       price < 0 ||
@@ -76,84 +126,101 @@ export async function POST(req: Request) {
       return NextResponse.json(
         {
           error:
-            "Please complete all compulsory fields (Name, Department, Category, Price >= 0, Unit, Stock >= 0).",
+            "Please complete all compulsory fields (Name, Department, Subcategory, Price >= 0, Unit, Stock >= 0).",
         },
         { status: 400 }
       );
     }
 
     const adminSupabase = createAdminClient();
-    const matchedCategory = await findCategoryByName(adminSupabase, category);
-    if (!matchedCategory) {
+    const resolvedDept = departmentIdRaw
+      ? await findDepartmentById(adminSupabase, departmentIdRaw)
+      : await findDepartmentBySlug(adminSupabase, departmentSlugRaw);
+
+    if (!resolvedDept) {
       return NextResponse.json(
         {
           error:
-            "Selected category does not exist. Create it in Manage Categories first.",
+            "Selected department does not exist. Create or activate it in Manage Taxonomy first.",
         },
         { status: 400 }
       );
     }
 
-    const lifeStageRaw =
-      typeof body.life_stage === "string" ? body.life_stage : "all";
-    const budgetTierRaw =
-      typeof body.budget_tier === "string" ? body.budget_tier : "mid";
+    const matchedCategory = categoryIdRaw
+      ? await findCategoryById(adminSupabase, categoryIdRaw)
+      : await findCategoryByNameAndDepartment(
+          adminSupabase,
+          categoryNameRaw,
+          resolvedDept.id
+        );
+
+    if (!matchedCategory || matchedCategory.department_id !== resolvedDept.id) {
+      return NextResponse.json(
+        {
+          error:
+            "Selected subcategory does not belong to the chosen department. Pick a valid subcategory.",
+        },
+        { status: 400 }
+      );
+    }
+
     const normalizedStock = Math.max(0, Math.round(stockQuantity));
     const normalizedDiscount = Math.max(
       0,
-      Math.min(90, Math.round(Number.isFinite(discountPercent) ? discountPercent : 0))
+      Math.min(
+        90,
+        Math.round(Number.isFinite(discountPercent) ? discountPercent : 0)
+      )
     );
-    const productCode =
-      typeof body.product_code === "string" ? body.product_code.trim() : "";
+    const productCode = cleanOptionalText(body.product_code) ?? "";
 
     const rawId = typeof body.id === "string" ? body.id.trim() : "";
-    const productId = rawId && /^[a-z0-9-]+$/i.test(rawId)
-      ? rawId
-      : buildProductSlugId(name);
+    const productId =
+      rawId && /^[a-z0-9-]+$/i.test(rawId) ? rawId : buildProductSlugId(name);
 
-    const insertRow = {
+    const insertRow: Record<string, unknown> = {
       id: productId,
       name,
-      department,
+      department: resolvedDept.slug,
       category: matchedCategory.name,
+      department_id: resolvedDept.id,
+      category_id: matchedCategory.id,
       price: Math.round(price),
       discount_percent: normalizedDiscount,
       unit,
-      short_description:
-        typeof body.short_description === "string"
-          ? body.short_description.trim()
-          : "",
-      specialty:
-        typeof body.specialty === "string" ? body.specialty.trim() : "",
-      ingredients:
-        typeof body.ingredients === "string" ? body.ingredients.trim() : "",
-      feeding_guide:
-        typeof body.feeding_guide === "string" ? body.feeding_guide.trim() : "",
-      shelf_life:
-        typeof body.shelf_life === "string" ? body.shelf_life.trim() : "",
-      gallery_images: Array.isArray(body.gallery_images)
-        ? body.gallery_images
-        : [],
-      color_options: Array.isArray(body.color_options) ? body.color_options : [],
-      min_age_years: Number.isFinite(minAgeYears) ? Math.max(0, minAgeYears) : 0,
-      max_age_years: Number.isFinite(maxAgeYears)
-        ? Math.max(0, maxAgeYears)
-        : 99,
-      life_stage: VALID_LIFE_STAGES.has(lifeStageRaw) ? lifeStageRaw : "all",
-      budget_tier: VALID_BUDGET_TIERS.has(budgetTierRaw) ? budgetTierRaw : "mid",
-      tag: typeof body.tag === "string" ? body.tag.trim() : "",
-      image_url: typeof body.image_url === "string" ? body.image_url.trim() : "",
+      gallery_images: normalizeImageList(body.gallery_images),
+      color_options: normalizeColorOptions(body.color_options),
+      min_age_years: minAgeRes.value,
+      max_age_years: maxAgeRes.value,
+      age_min_unit: minAgeRes.unit,
+      age_max_unit: maxAgeRes.unit,
+      life_stage: lifeStageRes.value,
+      budget_tier: budgetTierRes.value,
       stock_quantity: normalizedStock,
       in_stock: normalizedStock > 0,
     };
 
+    for (const key of OPTIONAL_PRODUCT_TEXT_FIELDS) {
+      insertRow[key] = cleanOptionalText(body[key]);
+    }
+
     const { data, error } = await adminSupabase
       .from("products")
       .insert([insertRow])
-      .select(PRODUCT_SELECT_COLS)
+      .select(ADMIN_PRODUCT_SELECT_COLS)
       .single();
 
     if (error || !data) {
+      if (error && isProductMigrationPendingError(error)) {
+        return NextResponse.json(
+          {
+            error:
+              "Database migration required: please run supabase/migrations/20261230_optional_product_fields_and_age_units.sql before saving nullable optional fields and Months/Years age units.",
+          },
+          { status: 409 }
+        );
+      }
       return NextResponse.json(
         { error: error?.message || "Failed to create product." },
         { status: 400 }

@@ -3,8 +3,10 @@ import { NextResponse } from "next/server";
 import { buildCategorySlug } from "@/data/products";
 import { requireVerifiedAdmin } from "@/lib/admin-2fa";
 import {
-  loadCategoriesWithCounts,
-  normalizeCategoryDepartment,
+  findDepartmentById,
+  findDepartmentBySlug,
+  legacyScopeFromDepartmentSlug,
+  loadDepartmentsAndCategories,
 } from "@/lib/admin-categories";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -14,7 +16,8 @@ export async function GET() {
     if (!auth.ok) return auth.response;
 
     const adminSupabase = createAdminClient();
-    const { categories, error } = await loadCategoriesWithCounts(adminSupabase);
+    const { categories, error } =
+      await loadDepartmentsAndCategories(adminSupabase);
     if (error) {
       return NextResponse.json({ error }, { status: 500 });
     }
@@ -36,13 +39,16 @@ export async function POST(req: Request) {
 
     const body = (await req.json().catch(() => null)) as {
       name?: unknown;
+      department_id?: unknown;
       department?: unknown;
+      sort_order?: unknown;
+      is_active?: unknown;
     } | null;
 
     const name = typeof body?.name === "string" ? body.name.trim() : "";
-    if (name.length < 2 || name.length > 60) {
+    if (name.length < 2) {
       return NextResponse.json(
-        { error: "Category name must be between 2 and 60 characters." },
+        { error: "Subcategory name must be at least 2 characters." },
         { status: 400 }
       );
     }
@@ -50,23 +56,38 @@ export async function POST(req: Request) {
     const slug = buildCategorySlug(name);
     if (!slug) {
       return NextResponse.json(
-        { error: "Category name must contain letters or numbers." },
-        { status: 400 }
-      );
-    }
-
-    const department = normalizeCategoryDepartment(body?.department, "both");
-    if (!department) {
-      return NextResponse.json(
-        { error: "Invalid department scope. Use pets, humans, or both." },
+        { error: "Subcategory name must contain letters or numbers." },
         { status: 400 }
       );
     }
 
     const adminSupabase = createAdminClient();
+    const rawDeptId =
+      typeof body?.department_id === "string" ? body.department_id.trim() : "";
+    const rawDeptSlug =
+      typeof body?.department === "string" ? body.department.trim() : "";
+
+    let resolvedDept = rawDeptId
+      ? await findDepartmentById(adminSupabase, rawDeptId)
+      : null;
+    if (!resolvedDept && rawDeptSlug) {
+      resolvedDept = await findDepartmentBySlug(adminSupabase, rawDeptSlug);
+    }
+
+    if (!resolvedDept) {
+      return NextResponse.json(
+        { error: "Please select a valid parent department for this subcategory." },
+        { status: 400 }
+      );
+    }
+
+    const isActive =
+      typeof body?.is_active === "boolean" ? body.is_active : true;
+
     const { data: existingRows, error: listErr } = await adminSupabase
       .from("product_categories")
-      .select("id, name, slug, display_order");
+      .select("id, name, slug, sort_order, display_order")
+      .eq("department_id", resolvedDept.id);
 
     if (listErr) {
       return NextResponse.json({ error: listErr.message }, { status: 500 });
@@ -76,6 +97,7 @@ export async function POST(req: Request) {
       id: string;
       name: string;
       slug: string;
+      sort_order: number | null;
       display_order: number | null;
     }[];
 
@@ -88,33 +110,52 @@ export async function POST(req: Request) {
 
     if (duplicate) {
       return NextResponse.json(
-        { error: `Category "${duplicate.name}" already exists.` },
+        {
+          error: `Subcategory "${duplicate.name}" already exists in ${resolvedDept.name}.`,
+        },
         { status: 409 }
       );
     }
 
     const maxOrder = rows.reduce(
-      (max, row) => Math.max(max, Number(row.display_order ?? 0) || 0),
+      (max, row) =>
+        Math.max(
+          max,
+          Number(row.sort_order ?? row.display_order ?? 0) || 0
+        ),
       0
     );
+    const sortOrder =
+      typeof body?.sort_order === "number" &&
+      Number.isFinite(body.sort_order) &&
+      body.sort_order >= 0
+        ? Math.round(body.sort_order)
+        : maxOrder + 1;
+
+    const legacyScope = legacyScopeFromDepartmentSlug(resolvedDept.slug);
 
     const { data: inserted, error: insertErr } = await adminSupabase
       .from("product_categories")
       .insert([
         {
+          department_id: resolvedDept.id,
           name,
           slug,
-          department,
-          display_order: maxOrder + 1,
+          department: legacyScope,
+          display_order: sortOrder,
+          sort_order: sortOrder,
+          is_active: isActive,
         },
       ])
-      .select("id, name, slug, department, display_order, created_at")
+      .select(
+        "id, department_id, name, slug, department, display_order, sort_order, is_active, created_at"
+      )
       .single();
 
     if (insertErr || !inserted) {
       const status = insertErr?.code === "23505" ? 409 : 400;
       return NextResponse.json(
-        { error: insertErr?.message || "Failed to create category." },
+        { error: insertErr?.message || "Failed to create subcategory." },
         { status }
       );
     }
@@ -133,7 +174,7 @@ export async function POST(req: Request) {
   } catch (err) {
     console.error("Error in POST /api/admin/categories:", err);
     return NextResponse.json(
-      { error: "Unexpected error creating category." },
+      { error: "Unexpected error creating subcategory." },
       { status: 500 }
     );
   }

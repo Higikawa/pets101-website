@@ -1,26 +1,38 @@
 import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
-import { normalizeColorOptions, normalizeImageList, mergeUniqueImages } from "@/data/products";
+import {
+  cleanOptionalText,
+  mergeUniqueImages,
+  normalizeColorOptions,
+  normalizeImageList,
+  type AgeUnit,
+} from "@/data/products";
 import { requireVerifiedAdmin } from "@/lib/admin-2fa";
-import { findCategoryByName } from "@/lib/admin-categories";
+import {
+  findCategoryById,
+  findCategoryByNameAndDepartment,
+  findDepartmentById,
+  findDepartmentBySlug,
+} from "@/lib/admin-categories";
+import {
+  ADMIN_PRODUCT_SELECT_COLS,
+  LEGACY_ADMIN_PRODUCT_SELECT_COLS,
+  OPTIONAL_PRODUCT_TEXT_FIELDS,
+  VALID_BUDGET_TIERS,
+  VALID_LIFE_STAGES,
+  isProductMigrationPendingError,
+  parseOptionalAgeBound,
+  parseOptionalEnum,
+  validateAgeRangePair,
+} from "@/lib/admin-product-validation";
 import { createAdminClient } from "@/lib/supabase/admin";
-
-const PRODUCT_SELECT_COLS =
-  "id, name, department, category, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at";
-
-const VALID_DEPARTMENTS = new Set([
-  "dogs",
-  "cats",
-  "birds-small",
-  "human-wellness",
-]);
-const VALID_LIFE_STAGES = new Set(["all", "puppy-kitten", "adult", "senior"]);
-const VALID_BUDGET_TIERS = new Set(["low", "mid", "premium"]);
 
 const BUCKET_NAME = "product-images";
 const BUCKET_PUBLIC_MARKER = `/storage/v1/object/public/${BUCKET_NAME}/`;
 
-function extractStoragePath(imageUrl: string | null | undefined): string | null {
+function extractStoragePath(
+  imageUrl: string | null | undefined
+): string | null {
   if (!imageUrl) return null;
   const markerIndex = imageUrl.indexOf(BUCKET_PUBLIC_MARKER);
   if (markerIndex === -1) return null;
@@ -47,7 +59,10 @@ export async function PATCH(
     const { id } = await context.params;
     const productId = (id ?? "").trim();
     if (!productId) {
-      return NextResponse.json({ error: "Invalid product ID." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid product ID." },
+        { status: 400 }
+      );
     }
 
     const body = (await req.json().catch(() => null)) as Record<
@@ -61,73 +76,146 @@ export async function PATCH(
       );
     }
 
-    // Build update strictly without product_code (stored in product_internal_codes)
     const updateFields: Record<string, unknown> = {};
-    const stringFields = [
-      "name",
-      "department",
-      "category",
-      "unit",
-      "short_description",
-      "specialty",
-      "ingredients",
-      "feeding_guide",
-      "shelf_life",
-      "life_stage",
-      "budget_tier",
-      "tag",
-      "image_url",
-    ] as const;
+    if ("name" in body) {
+      const cleanedName = cleanOptionalText(body.name);
+      if (!cleanedName) {
+        return NextResponse.json(
+          { error: "Product name is compulsory." },
+          { status: 400 }
+        );
+      }
+      updateFields.name = cleanedName;
+    }
 
-    for (const key of stringFields) {
-      if (key in body && typeof body[key] === "string") {
-        updateFields[key] = (body[key] as string).trim();
+    if ("unit" in body) {
+      const cleanedUnit = cleanOptionalText(body.unit);
+      if (!cleanedUnit) {
+        return NextResponse.json(
+          { error: "Product unit is compulsory." },
+          { status: 400 }
+        );
+      }
+      updateFields.unit = cleanedUnit;
+    }
+
+    for (const key of OPTIONAL_PRODUCT_TEXT_FIELDS) {
+      if (key in body) {
+        updateFields[key] = cleanOptionalText(body[key]);
       }
     }
 
-    if (
-      "department" in updateFields &&
-      !VALID_DEPARTMENTS.has(String(updateFields.department))
-    ) {
-      return NextResponse.json(
-        { error: "Invalid department." },
-        { status: 400 }
+    if ("life_stage" in body) {
+      const lifeStageRes = parseOptionalEnum(
+        body.life_stage,
+        VALID_LIFE_STAGES,
+        "life stage"
       );
+      if (!lifeStageRes.ok) {
+        return NextResponse.json(
+          { error: lifeStageRes.error },
+          { status: 400 }
+        );
+      }
+      updateFields.life_stage = lifeStageRes.value;
     }
-    const adminSupabase = createAdminClient();
-    if ("category" in updateFields) {
-      const matchedCat = await findCategoryByName(
-        adminSupabase,
-        String(updateFields.category)
+
+    if ("budget_tier" in body) {
+      const budgetTierRes = parseOptionalEnum(
+        body.budget_tier,
+        VALID_BUDGET_TIERS,
+        "budget tier"
       );
-      if (!matchedCat) {
+      if (!budgetTierRes.ok) {
+        return NextResponse.json(
+          { error: budgetTierRes.error },
+          { status: 400 }
+        );
+      }
+      updateFields.budget_tier = budgetTierRes.value;
+    }
+
+    const adminSupabase = createAdminClient();
+    const hasTaxonomyChange =
+      "department_id" in body ||
+      "department" in body ||
+      "category_id" in body ||
+      "category" in body;
+
+    if (hasTaxonomyChange) {
+      const { data: currentProd } = await adminSupabase
+        .from("products")
+        .select("department_id, department, category_id, category")
+        .eq("id", productId)
+        .maybeSingle();
+
+      if (!currentProd) {
+        return NextResponse.json(
+          { error: "Product not found." },
+          { status: 404 }
+        );
+      }
+
+      const deptIdInput =
+        typeof body.department_id === "string"
+          ? body.department_id.trim()
+          : "";
+      const deptSlugInput =
+        typeof body.department === "string" ? body.department.trim() : "";
+
+      const resolvedDept = deptIdInput
+        ? await findDepartmentById(adminSupabase, deptIdInput)
+        : deptSlugInput
+          ? await findDepartmentBySlug(adminSupabase, deptSlugInput)
+          : currentProd.department_id
+            ? await findDepartmentById(adminSupabase, currentProd.department_id)
+            : await findDepartmentBySlug(
+                adminSupabase,
+                String(currentProd.department ?? "")
+              );
+
+      if (!resolvedDept) {
+        return NextResponse.json(
+          { error: "Invalid department." },
+          { status: 400 }
+        );
+      }
+
+      const catIdInput =
+        typeof body.category_id === "string" ? body.category_id.trim() : "";
+      const catNameInput =
+        typeof body.category === "string" ? body.category.trim() : "";
+
+      const matchedCat = catIdInput
+        ? await findCategoryById(adminSupabase, catIdInput)
+        : catNameInput
+          ? await findCategoryByNameAndDepartment(
+              adminSupabase,
+              catNameInput,
+              resolvedDept.id
+            )
+          : currentProd.category_id
+            ? await findCategoryById(adminSupabase, currentProd.category_id)
+            : await findCategoryByNameAndDepartment(
+                adminSupabase,
+                String(currentProd.category ?? ""),
+                resolvedDept.id
+              );
+
+      if (!matchedCat || matchedCat.department_id !== resolvedDept.id) {
         return NextResponse.json(
           {
             error:
-              "Invalid category. Choose an active category from Manage Categories.",
+              "Selected subcategory does not belong to the chosen department.",
           },
           { status: 400 }
         );
       }
+
+      updateFields.department_id = resolvedDept.id;
+      updateFields.department = resolvedDept.slug;
+      updateFields.category_id = matchedCat.id;
       updateFields.category = matchedCat.name;
-    }
-    if (
-      "life_stage" in updateFields &&
-      !VALID_LIFE_STAGES.has(String(updateFields.life_stage))
-    ) {
-      return NextResponse.json(
-        { error: "Invalid life stage." },
-        { status: 400 }
-      );
-    }
-    if (
-      "budget_tier" in updateFields &&
-      !VALID_BUDGET_TIERS.has(String(updateFields.budget_tier))
-    ) {
-      return NextResponse.json(
-        { error: "Invalid budget tier." },
-        { status: 400 }
-      );
     }
 
     if ("price" in body) {
@@ -144,14 +232,36 @@ export async function PATCH(
         Math.min(90, Math.round(Number.isFinite(d) ? d : 0))
       );
     }
-    if ("min_age_years" in body) {
-      const minA = Number(body.min_age_years);
-      updateFields.min_age_years = Number.isFinite(minA) ? Math.max(0, minA) : 0;
+
+    const touchesMinAge = "min_age_years" in body || "age_min_unit" in body;
+    const touchesMaxAge = "max_age_years" in body || "age_max_unit" in body;
+
+    if (touchesMinAge) {
+      const minRes = parseOptionalAgeBound(
+        body.min_age_years,
+        body.age_min_unit,
+        "Minimum age"
+      );
+      if (!minRes.ok) {
+        return NextResponse.json({ error: minRes.error }, { status: 400 });
+      }
+      updateFields.min_age_years = minRes.value;
+      updateFields.age_min_unit = minRes.unit;
     }
-    if ("max_age_years" in body) {
-      const maxA = Number(body.max_age_years);
-      updateFields.max_age_years = Number.isFinite(maxA) ? Math.max(0, maxA) : 99;
+
+    if (touchesMaxAge) {
+      const maxRes = parseOptionalAgeBound(
+        body.max_age_years,
+        body.age_max_unit,
+        "Maximum age"
+      );
+      if (!maxRes.ok) {
+        return NextResponse.json({ error: maxRes.error }, { status: 400 });
+      }
+      updateFields.max_age_years = maxRes.value;
+      updateFields.age_max_unit = maxRes.unit;
     }
+
     if ("gallery_images" in body) {
       updateFields.gallery_images = normalizeImageList(body.gallery_images);
     }
@@ -173,60 +283,91 @@ export async function PATCH(
       updateFields.in_stock = body.in_stock;
     }
 
-    if (
-      "min_age_years" in updateFields ||
-      "max_age_years" in updateFields
-    ) {
-      const nextMin =
-        typeof updateFields.min_age_years === "number"
-          ? updateFields.min_age_years
-          : undefined;
-      const nextMax =
-        typeof updateFields.max_age_years === "number"
-          ? updateFields.max_age_years
-          : undefined;
-      if (nextMin !== undefined && nextMax !== undefined && nextMax < nextMin) {
-        return NextResponse.json(
-          { error: "Age range must be valid (max age >= min age >= 0)." },
-          { status: 400 }
-        );
+    if (touchesMinAge && touchesMaxAge) {
+      const pairCheck = validateAgeRangePair(
+        (updateFields.min_age_years as number | null | undefined) ?? null,
+        (updateFields.age_min_unit as AgeUnit | null | undefined) ?? null,
+        (updateFields.max_age_years as number | null | undefined) ?? null,
+        (updateFields.age_max_unit as AgeUnit | null | undefined) ?? null
+      );
+      if (!pairCheck.ok) {
+        return NextResponse.json({ error: pairCheck.error }, { status: 400 });
       }
-    }
-
-    if (
-      ("min_age_years" in updateFields) !== ("max_age_years" in updateFields)
-    ) {
+    } else if (touchesMinAge !== touchesMaxAge) {
       const { data: ageRow } = await adminSupabase
         .from("products")
-        .select("min_age_years, max_age_years")
+        .select("min_age_years, max_age_years, age_min_unit, age_max_unit")
         .eq("id", productId)
         .maybeSingle();
+
       if (ageRow) {
-        const effMin =
-          typeof updateFields.min_age_years === "number"
-            ? updateFields.min_age_years
-            : Number(ageRow.min_age_years ?? 0);
-        const effMax =
-          typeof updateFields.max_age_years === "number"
-            ? updateFields.max_age_years
-            : Number(ageRow.max_age_years ?? 99);
-        if (effMax < effMin) {
-          return NextResponse.json(
-            { error: "Age range must be valid (max age >= min age >= 0)." },
-            { status: 400 }
-          );
+        const effMin = touchesMinAge
+          ? ((updateFields.min_age_years as number | null | undefined) ?? null)
+          : ageRow.min_age_years !== null && ageRow.min_age_years !== undefined
+            ? Number(ageRow.min_age_years)
+            : null;
+        const effMax = touchesMaxAge
+          ? ((updateFields.max_age_years as number | null | undefined) ?? null)
+          : ageRow.max_age_years !== null && ageRow.max_age_years !== undefined
+            ? Number(ageRow.max_age_years)
+            : null;
+        const effMinUnit = touchesMinAge
+          ? ((updateFields.age_min_unit as AgeUnit | null | undefined) ?? null)
+          : ageRow.age_min_unit === "months" || ageRow.age_min_unit === "years"
+            ? ageRow.age_min_unit
+            : "years";
+        const effMaxUnit = touchesMaxAge
+          ? ((updateFields.age_max_unit as AgeUnit | null | undefined) ?? null)
+          : ageRow.age_max_unit === "months" || ageRow.age_max_unit === "years"
+            ? ageRow.age_max_unit
+            : "years";
+
+        const pairCheck = validateAgeRangePair(
+          effMin,
+          effMinUnit,
+          effMax,
+          effMaxUnit
+        );
+        if (!pairCheck.ok) {
+          return NextResponse.json({ error: pairCheck.error }, { status: 400 });
         }
       }
     }
 
-    const { data, error } = await adminSupabase
+    let { data, error } = await adminSupabase
       .from("products")
       .update(updateFields)
       .eq("id", productId)
-      .select(PRODUCT_SELECT_COLS)
+      .select(ADMIN_PRODUCT_SELECT_COLS)
       .single();
 
+    if (
+      error &&
+      !touchesMinAge &&
+      !touchesMaxAge &&
+      (error.message.toLowerCase().includes("does not exist") ||
+        error.message.toLowerCase().includes("schema cache"))
+    ) {
+      const retry = await adminSupabase
+        .from("products")
+        .update(updateFields)
+        .eq("id", productId)
+        .select(LEGACY_ADMIN_PRODUCT_SELECT_COLS)
+        .single();
+      data = retry.data as typeof data;
+      error = retry.error;
+    }
+
     if (error || !data) {
+      if (error && isProductMigrationPendingError(error)) {
+        return NextResponse.json(
+          {
+            error:
+              "Database migration required: please run supabase/migrations/20261230_optional_product_fields_and_age_units.sql before saving nullable optional fields and Months/Years age units.",
+          },
+          { status: 409 }
+        );
+      }
       return NextResponse.json(
         { error: error?.message || "Failed to update product." },
         { status: 400 }
@@ -289,7 +430,10 @@ export async function DELETE(
     const { id } = await context.params;
     const productId = (id ?? "").trim();
     if (!productId) {
-      return NextResponse.json({ error: "Invalid product ID." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid product ID." },
+        { status: 400 }
+      );
     }
 
     const adminSupabase = createAdminClient();

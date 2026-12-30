@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getEffectivePrice } from "@/data/products";
+import { cleanOptionalText, getEffectivePrice } from "@/data/products";
 import { getRazorpayClient } from "@/lib/razorpay";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
@@ -32,10 +32,12 @@ interface AuthoritativeProductRow {
   price: number | string;
   discount_percent: number | string | null;
   unit: string;
-  short_description: string;
-  specialty: string;
+  short_description: string | null;
+  specialty: string | null;
   min_age_years: number | string | null;
   max_age_years: number | string | null;
+  age_min_unit?: string | null;
+  age_max_unit?: string | null;
   life_stage: string | null;
   budget_tier: string | null;
   tag: string | null;
@@ -156,12 +158,28 @@ export async function POST(req: Request) {
       );
     }
 
-    const { data: dbProducts, error: productsError } = await adminSupabase
+    const fullOrderCols: string =
+      "id, name, department, category, price, discount_percent, unit, short_description, specialty, min_age_years, max_age_years, age_min_unit, age_max_unit, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity";
+    const legacyOrderCols: string =
+      "id, name, department, category, price, discount_percent, unit, short_description, specialty, min_age_years, max_age_years, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity";
+
+    let { data: dbProducts, error: productsError } = await adminSupabase
       .from("products")
-      .select(
-        "id, name, department, category, price, discount_percent, unit, short_description, specialty, min_age_years, max_age_years, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity"
-      )
+      .select(fullOrderCols)
       .in("id", uniqueProductIds);
+
+    if (
+      productsError &&
+      (productsError.message.toLowerCase().includes("does not exist") ||
+        productsError.message.toLowerCase().includes("schema cache"))
+    ) {
+      const retry = await adminSupabase
+        .from("products")
+        .select(legacyOrderCols)
+        .in("id", uniqueProductIds);
+      dbProducts = retry.data;
+      productsError = retry.error;
+    }
 
     if (productsError || !dbProducts) {
       console.error("Failed to fetch products for checkout:", productsError);
@@ -172,7 +190,7 @@ export async function POST(req: Request) {
     }
 
     const productMap = new Map<string, AuthoritativeProductRow>();
-    for (const row of dbProducts as AuthoritativeProductRow[]) {
+    for (const row of dbProducts as unknown as AuthoritativeProductRow[]) {
       productMap.set(row.id, row);
     }
 
@@ -234,14 +252,34 @@ export async function POST(req: Request) {
         mrpPrice,
         discountPercent,
         unit: dbProd.unit,
-        shortDescription: dbProd.short_description,
-        specialty: dbProd.specialty,
-        minAgeYears: Number(dbProd.min_age_years ?? 0),
-        maxAgeYears: Number(dbProd.max_age_years ?? 99),
-        lifeStage: dbProd.life_stage ?? "all",
-        budgetTier: dbProd.budget_tier ?? "mid",
-        tag: dbProd.tag || undefined,
-        image: dbProd.image_url ?? "",
+        shortDescription: cleanOptionalText(dbProd.short_description),
+        specialty: cleanOptionalText(dbProd.specialty),
+        minAgeYears:
+          dbProd.min_age_years !== null &&
+          dbProd.min_age_years !== undefined &&
+          dbProd.min_age_years !== "" &&
+          Number.isFinite(Number(dbProd.min_age_years))
+            ? Number(dbProd.min_age_years)
+            : null,
+        maxAgeYears:
+          dbProd.max_age_years !== null &&
+          dbProd.max_age_years !== undefined &&
+          dbProd.max_age_years !== "" &&
+          Number.isFinite(Number(dbProd.max_age_years))
+            ? Number(dbProd.max_age_years)
+            : null,
+        ageMinUnit:
+          dbProd.age_min_unit === "months" || dbProd.age_min_unit === "years"
+            ? dbProd.age_min_unit
+            : null,
+        ageMaxUnit:
+          dbProd.age_max_unit === "months" || dbProd.age_max_unit === "years"
+            ? dbProd.age_max_unit
+            : null,
+        lifeStage: cleanOptionalText(dbProd.life_stage),
+        budgetTier: cleanOptionalText(dbProd.budget_tier),
+        tag: cleanOptionalText(dbProd.tag) ?? undefined,
+        image: cleanOptionalText(dbProd.image_url) ?? "",
         colorName: entry.selectedColor?.name ?? null,
         colorHex: entry.selectedColor?.hex ?? null,
         selectedColor: entry.selectedColor,

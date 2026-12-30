@@ -1,15 +1,29 @@
-export type DepartmentId = "dogs" | "cats" | "birds-small" | "human-wellness";
+export type DepartmentId = string;
 
 export type ProductCategory = string;
 
 export type CategoryDepartmentScope = "pets" | "humans" | "both";
 
-export interface ProductCategoryRecord {
+export interface DepartmentRecord {
   id: string;
   name: string;
   slug: string;
-  department: CategoryDepartmentScope;
-  display_order: number;
+  sort_order: number;
+  is_active: boolean;
+  created_at?: string;
+  categoryCount?: number;
+  productCount?: number;
+}
+
+export interface ProductCategoryRecord {
+  id: string;
+  department_id?: string | null;
+  name: string;
+  slug: string;
+  department?: CategoryDepartmentScope | string | null;
+  display_order?: number;
+  sort_order: number;
+  is_active: boolean;
   created_at?: string;
   productCount?: number;
 }
@@ -26,17 +40,38 @@ export function buildCategorySlug(name: string): string {
 export function getCategoriesForStoreDepartment(
   categories: ProductCategoryRecord[],
   products: Product[],
-  deptId: DepartmentId
+  deptId: DepartmentId,
+  departments?: DepartmentRecord[]
 ): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
   const targetScope: CategoryDepartmentScope =
     deptId === "human-wellness" ? "humans" : "pets";
+  const resolvedDeptObj = departments?.find(
+    (d) => d.slug === deptId || d.id === deptId
+  );
 
   for (const cat of categories) {
     const clean = (cat.name ?? "").trim();
     if (!clean) continue;
-    if (cat.department !== "both" && cat.department !== targetScope) continue;
+    if (cat.is_active === false) continue;
+    if (cat.department_id) {
+      if (resolvedDeptObj) {
+        if (cat.department_id !== resolvedDeptObj.id) continue;
+      } else if (
+        cat.department &&
+        cat.department !== "both" &&
+        cat.department !== targetScope
+      ) {
+        continue;
+      }
+    } else if (
+      cat.department &&
+      cat.department !== "both" &&
+      cat.department !== targetScope
+    ) {
+      continue;
+    }
     if (!seen.has(clean)) {
       seen.add(clean);
       result.push(clean);
@@ -134,26 +169,134 @@ export function mergeUniqueImages(...lists: (string[] | undefined)[]): string[] 
   return merged;
 }
 
+export type AgeUnit = "months" | "years";
+
+/**
+ * Normalizes optional string inputs so empty or whitespace-only values become
+ * `null` instead of blank strings or placeholder prose.
+ */
+export function cleanOptionalText(value?: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Returns `true` only when a field contains real non-whitespace text.
+ */
+export function hasNonEmptyText(value?: unknown): boolean {
+  return cleanOptionalText(value) !== null;
+}
+
+/**
+ * Converts a finite age value in `"months"` or `"years"` to months for
+ * validation and life-stage matching. Handles `0` explicitly.
+ */
+export function ageToMonths(
+  value?: number | null,
+  unit?: AgeUnit | null,
+): number | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return null;
+  }
+  const resolvedUnit: AgeUnit = unit === "months" ? "months" : "years";
+  return resolvedUnit === "months" ? value : value * 12;
+}
+
+function formatAgeNumber(value: number): string {
+  return Number.isInteger(value)
+    ? String(value)
+    : String(Number(value.toFixed(1)));
+}
+
+function formatUnitWord(value: number, unit: AgeUnit): string {
+  const singular = value === 1;
+  if (unit === "months") {
+    return singular ? "month" : "months";
+  }
+  return singular ? "year" : "years";
+}
+
+/**
+ * Formats an optional single-ended, same-unit, or mixed-unit age range
+ * (e.g. `3–7 months`, `6 months – 2 years`, `3+ months`, `Up to 6 months`),
+ * returning `null` when both endpoints are empty.
+ */
+export function formatAgeRange(input: {
+  minAge?: number | null;
+  minUnit?: AgeUnit | null;
+  maxAge?: number | null;
+  maxUnit?: AgeUnit | null;
+}): string | null {
+  const min =
+    input.minAge !== null &&
+    input.minAge !== undefined &&
+    Number.isFinite(input.minAge)
+      ? input.minAge
+      : null;
+  const max =
+    input.maxAge !== null &&
+    input.maxAge !== undefined &&
+    Number.isFinite(input.maxAge)
+      ? input.maxAge
+      : null;
+
+  if (min === null && max === null) {
+    return null;
+  }
+
+  const minUnit: AgeUnit = input.minUnit === "months" ? "months" : "years";
+  const maxUnit: AgeUnit = input.maxUnit === "months" ? "months" : "years";
+
+  if (min !== null && max === null) {
+    return `${formatAgeNumber(min)}+ ${formatUnitWord(min, minUnit)}`;
+  }
+
+  if (min === null && max !== null) {
+    return `Up to ${formatAgeNumber(max)} ${formatUnitWord(max, maxUnit)}`;
+  }
+
+  // Both endpoints are non-null here.
+  const minVal = min as number;
+  const maxVal = max as number;
+
+  if (minVal === maxVal && minUnit === maxUnit) {
+    return `${formatAgeNumber(minVal)} ${formatUnitWord(minVal, minUnit)}`;
+  }
+
+  if (minUnit === maxUnit) {
+    return `${formatAgeNumber(minVal)}–${formatAgeNumber(maxVal)} ${formatUnitWord(maxVal, maxUnit)}`;
+  }
+
+  return `${formatAgeNumber(minVal)} ${formatUnitWord(minVal, minUnit)} – ${formatAgeNumber(maxVal)} ${formatUnitWord(maxVal, maxUnit)}`;
+}
+
 export interface Product {
   id: string;
   name: string;
   department: DepartmentId;
   category: ProductCategory;
+  departmentId?: string;
+  categoryId?: string;
   price: number;
   discountPercent?: number;
   unit: string;
-  shortDescription: string;
-  specialty: string;
-  ingredients?: string;
-  feedingGuide?: string;
-  shelfLife?: string;
+  shortDescription?: string | null;
+  specialty?: string | null;
+  ingredients?: string | null;
+  feedingGuide?: string | null;
+  shelfLife?: string | null;
   galleryImages?: string[];
   colorOptions?: ProductColorOption[];
-  minAgeYears: number;
-  maxAgeYears: number;
-  lifeStage: LifeStage;
-  budgetTier: BudgetTier;
-  tag?: string;
+  minAgeYears?: number | null;
+  maxAgeYears?: number | null;
+  ageMinUnit?: AgeUnit | null;
+  ageMaxUnit?: AgeUnit | null;
+  lifeStage?: LifeStage | null;
+  budgetTier?: BudgetTier | null;
+  tag?: string | null;
   image: string;
   inStock?: boolean;
   stockQuantity?: number;

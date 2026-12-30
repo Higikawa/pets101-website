@@ -6,7 +6,7 @@ import {
   ADMIN_2FA_COOKIE_NAME,
   verifyAdmin2faCookie,
 } from "@/lib/admin-2fa";
-import { loadCategoriesWithCounts } from "@/lib/admin-categories";
+import { loadDepartmentsAndCategories } from "@/lib/admin-categories";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import type { DbProductRow } from "@/lib/products";
@@ -90,19 +90,13 @@ async function AdminDataLoader() {
 
   const adminSupabase = createAdminClient();
   const [
-    productsRes,
+    taxonomyRes,
     internalCodesRes,
     profilesRes,
     adminsRes,
     ordersRes,
-    categoriesRes,
   ] = await Promise.all([
-    adminSupabase
-      .from("products")
-      .select(
-        "id, name, department, category, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at"
-      )
-      .order("created_at", { ascending: false }),
+    loadDepartmentsAndCategories(adminSupabase),
     adminSupabase
       .from("product_internal_codes")
       .select("product_id, product_code"),
@@ -119,8 +113,31 @@ async function AdminDataLoader() {
         "id, user_id, invoice_number, status, payment_status, payment_method, subtotal, discount, total, coupon_code, items, shipping_name, shipping_phone, shipping_address, razorpay_order_id, razorpay_payment_id, razorpay_refund_id, refund_amount, refund_status, refund_reason, refunded_at, refund_history, receipt_path, paid_at, created_at"
       )
       .order("created_at", { ascending: false }),
-    loadCategoriesWithCounts(adminSupabase),
   ]);
+
+  const prodColsWithAge: string = taxonomyRes.schemaReady
+    ? "id, name, department, category, department_id, category_id, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, age_min_unit, age_max_unit, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at"
+    : "id, name, department, category, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, age_min_unit, age_max_unit, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at";
+
+  const prodColsLegacyAge: string = taxonomyRes.schemaReady
+    ? "id, name, department, category, department_id, category_id, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at"
+    : "id, name, department, category, price, discount_percent, unit, short_description, specialty, ingredients, feeding_guide, shelf_life, gallery_images, color_options, min_age_years, max_age_years, life_stage, budget_tier, tag, image_url, in_stock, stock_quantity, created_at";
+
+  let productsRes = await adminSupabase
+    .from("products")
+    .select(prodColsWithAge)
+    .order("created_at", { ascending: false });
+
+  if (
+    productsRes.error &&
+    (productsRes.error.message.toLowerCase().includes("does not exist") ||
+      productsRes.error.message.toLowerCase().includes("schema cache"))
+  ) {
+    productsRes = await adminSupabase
+      .from("products")
+      .select(prodColsLegacyAge)
+      .order("created_at", { ascending: false });
+  }
 
   if (productsRes.error) {
     console.error("Admin products load error:", productsRes.error);
@@ -137,8 +154,8 @@ async function AdminDataLoader() {
   if (ordersRes.error) {
     console.error("Admin orders load error:", ordersRes.error);
   }
-  if (categoriesRes.error) {
-    console.error("Admin categories load error:", categoriesRes.error);
+  if (taxonomyRes.error) {
+    console.error("Admin taxonomy load error:", taxonomyRes.error);
   }
 
   const codeMap = new Map<string, string>();
@@ -154,7 +171,7 @@ async function AdminDataLoader() {
   }
 
   const mergedProducts: DbProductRow[] = (
-    (productsRes.data as DbProductRow[]) ?? []
+    ((productsRes.data as unknown as DbProductRow[]) ?? [])
   ).map((prod) => ({
     ...prod,
     product_code: codeMap.get(prod.id) ?? "",
@@ -230,7 +247,7 @@ async function AdminDataLoader() {
     profilesRes.error ? `Customers: ${profilesRes.error.message}` : null,
     adminsRes.error ? `Admins: ${adminsRes.error.message}` : null,
     ordersRes.error ? `Orders: ${ordersRes.error.message}` : null,
-    categoriesRes.error ? `Categories: ${categoriesRes.error}` : null,
+    taxonomyRes.error ? `Taxonomy: ${taxonomyRes.error}` : null,
   ].filter((msg): msg is string => Boolean(msg));
 
   return (
@@ -238,7 +255,9 @@ async function AdminDataLoader() {
       initialProducts={mergedProducts}
       initialCustomers={initialCustomers}
       initialOrders={initialOrders}
-      initialCategories={categoriesRes.categories}
+      initialDepartments={taxonomyRes.departments}
+      initialCategories={taxonomyRes.categories}
+      schemaReady={taxonomyRes.schemaReady}
       adminEmail={user.email ?? ""}
       initialLoadError={loadErrors.length > 0 ? loadErrors.join(" · ") : null}
     />

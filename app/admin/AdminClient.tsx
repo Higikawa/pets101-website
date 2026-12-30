@@ -14,7 +14,9 @@ import Image from "next/image";
 import Link from "next/link";
 import {
   AlertCircle,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   Check,
   CheckCircle2,
   ClipboardList,
@@ -780,6 +782,7 @@ export default function AdminClient({
   const [editDeptOrder, setEditDeptOrder] = useState("0");
   const [savingDept, setSavingDept] = useState(false);
   const [togglingDeptId, setTogglingDeptId] = useState<string | null>(null);
+  const [reorderingDepts, setReorderingDepts] = useState(false);
   const [deleteDeptTargetId, setDeleteDeptTargetId] = useState<string | null>(
     null
   );
@@ -847,6 +850,7 @@ export default function AdminClient({
         !addingDept &&
         !savingDept &&
         !deletingDept &&
+        !reorderingDepts &&
         !addingCategory &&
         !savingRename &&
         !deletingCategory &&
@@ -868,6 +872,7 @@ export default function AdminClient({
     addingDept,
     savingDept,
     deletingDept,
+    reorderingDepts,
     addingCategory,
     savingRename,
     deletingCategory,
@@ -1888,6 +1893,83 @@ export default function AdminClient({
       });
     } finally {
       setSavingDept(false);
+    }
+  };
+
+  const handleMoveDepartment = async (
+    index: number,
+    direction: "up" | "down"
+  ) => {
+    if (reorderingDepts) return;
+    const targetIndex = direction === "up" ? index - 1 : index + 1;
+    if (targetIndex < 0 || targetIndex >= sortedDepartments.length) return;
+
+    const previousDepartments = departments;
+    const reordered = [...sortedDepartments];
+    const [moved] = reordered.splice(index, 1);
+    reordered.splice(targetIndex, 0, moved);
+
+    const normalizedNext = reordered.map((d, idx) => ({
+      ...d,
+      sort_order: idx + 1,
+    }));
+    const orderedIds = normalizedNext.map((d) => d.id);
+
+    setReorderingDepts(true);
+    setCategoryModalBanner(null);
+    setDepartments(normalizedNext);
+
+    try {
+      const res = await fetch("/api/admin/departments/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderedIds }),
+      });
+      const result = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        departments?: DepartmentRecord[];
+        error?: string;
+      } | null;
+
+      if (!res.ok || !result?.ok) {
+        setDepartments(previousDepartments);
+        const msg = result?.error || "Could not reorder departments.";
+        if (is2faExpiryResponse(res.status, msg)) {
+          setBanner({ type: "error", text: msg, needs2faReverify: true });
+        }
+        setCategoryModalBanner({ type: "error", text: msg });
+        return;
+      }
+
+      if (Array.isArray(result.departments)) {
+        const countsById = new Map(
+          previousDepartments.map((d) => [
+            d.id,
+            { categoryCount: d.categoryCount, productCount: d.productCount },
+          ])
+        );
+        setDepartments(
+          result.departments.map((d) => ({
+            ...d,
+            categoryCount: countsById.get(d.id)?.categoryCount,
+            productCount: countsById.get(d.id)?.productCount,
+          }))
+        );
+      }
+
+      await revalidateStoreAndAdmin();
+      setCategoryModalBanner({
+        type: "success",
+        text: `Updated store display order: "${moved.name}" moved ${direction}.`,
+      });
+    } catch {
+      setDepartments(previousDepartments);
+      setCategoryModalBanner({
+        type: "error",
+        text: "Network error reordering departments.",
+      });
+    } finally {
+      setReorderingDepts(false);
     }
   };
 
@@ -5474,6 +5556,7 @@ export default function AdminClient({
                 !addingDept &&
                 !savingDept &&
                 !deletingDept &&
+                !reorderingDepts &&
                 !addingCategory &&
                 !savingRename &&
                 !deletingCategory &&
@@ -5502,6 +5585,7 @@ export default function AdminClient({
                     addingDept ||
                     savingDept ||
                     deletingDept ||
+                    reorderingDepts ||
                     addingCategory ||
                     savingRename ||
                     deletingCategory ||
@@ -5654,11 +5738,23 @@ export default function AdminClient({
 
                   {/* Department List */}
                   <div className="mt-5">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-bronze">
-                      Configured Departments ({sortedDepartments.length})
-                    </p>
-                    <div className="mt-2.5 max-h-80 space-y-2.5 overflow-y-auto pr-1">
-                      {sortedDepartments.map((dept) => {
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-bronze">
+                        Configured Departments ({sortedDepartments.length})
+                      </p>
+                      <p className="text-[11px] text-stone-ink">
+                        Use arrows to set the display order shown in{" "}
+                        <span className="font-mono font-medium text-ink">
+                          /store
+                        </span>
+                        .
+                      </p>
+                    </div>
+                    <div className="modal-scroll mt-2.5 max-h-80 space-y-2.5 overflow-y-auto pr-1">
+                      {sortedDepartments.map((dept, deptIdx) => {
+                        const isFirstDept = deptIdx === 0;
+                        const isLastDept =
+                          deptIdx === sortedDepartments.length - 1;
                         const catCount =
                           categoryCountByDepartmentId.get(dept.id) ?? 0;
                         const prodCount =
@@ -5736,6 +5832,48 @@ export default function AdminClient({
                                 </div>
 
                                 <div className="flex flex-wrap items-center gap-1.5">
+                                  <div className="inline-flex items-center overflow-hidden rounded-full border border-warm-border bg-surface">
+                                    <button
+                                      type="button"
+                                      data-testid={`dept-move-up-${dept.slug}`}
+                                      disabled={
+                                        isFirstDept ||
+                                        reorderingDepts ||
+                                        savingDept ||
+                                        deletingDept
+                                      }
+                                      onClick={() =>
+                                        void handleMoveDepartment(deptIdx, "up")
+                                      }
+                                      aria-label={`Move ${dept.name} up`}
+                                      title="Move up in store order"
+                                      className="flex h-7 w-7 items-center justify-center text-ink transition hover:bg-muted-surface hover:text-forest disabled:cursor-not-allowed disabled:opacity-35"
+                                    >
+                                      <ArrowUp className="h-3.5 w-3.5" />
+                                    </button>
+                                    <span className="h-4 w-px bg-warm-border" />
+                                    <button
+                                      type="button"
+                                      data-testid={`dept-move-down-${dept.slug}`}
+                                      disabled={
+                                        isLastDept ||
+                                        reorderingDepts ||
+                                        savingDept ||
+                                        deletingDept
+                                      }
+                                      onClick={() =>
+                                        void handleMoveDepartment(
+                                          deptIdx,
+                                          "down"
+                                        )
+                                      }
+                                      aria-label={`Move ${dept.name} down`}
+                                      title="Move down in store order"
+                                      className="flex h-7 w-7 items-center justify-center text-ink transition hover:bg-muted-surface hover:text-forest disabled:cursor-not-allowed disabled:opacity-35"
+                                    >
+                                      <ArrowDown className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
                                   <button
                                     type="button"
                                     disabled={togglingDeptId === dept.id}

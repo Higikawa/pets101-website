@@ -453,18 +453,22 @@ export default function ProductDetailModal({
       onClick={onClose}
     >
       <div
-        className="relative z-101 my-auto max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-4xl border border-warm-border bg-surface shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-label={product.name}
+        className="relative z-101 my-auto flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-4xl border border-warm-border bg-surface shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <button
           type="button"
           onClick={onClose}
           aria-label="Close product details"
-          className="absolute right-4 top-4 z-20 flex h-9 w-9 items-center justify-center rounded-full bg-surface/95 text-ink shadow-sm transition hover:bg-muted-surface"
+          className="absolute right-4 top-4 z-30 flex h-9 w-9 items-center justify-center rounded-full bg-surface/95 text-ink shadow-sm transition hover:bg-muted-surface"
         >
           <X className="h-4 w-4" />
         </button>
 
+        <div className="modal-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {/* Main Photo Frame */}
         <div>
           {!hasPhoto ? (
@@ -1021,6 +1025,7 @@ export default function ProductDetailModal({
               )}
             </div>
           </section>
+        </div>
         </div>
       </div>
     </div>,

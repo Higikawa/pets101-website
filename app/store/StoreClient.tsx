@@ -643,9 +643,11 @@ export default function StoreClient({
         {/* LEFT: Sticky Filter Sidebar (Desktop lg+) */}
         <aside
           aria-label="Store filters"
-          className="hidden w-72 shrink-0 rounded-4xl border border-warm-border bg-surface p-5 shadow-sm lg:sticky lg:top-24 lg:block lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto"
+          className="hidden w-72 shrink-0 flex-col overflow-hidden rounded-4xl border border-warm-border bg-surface shadow-sm lg:sticky lg:top-24 lg:flex lg:max-h-[calc(100vh-7rem)]"
         >
-          {renderFilterControls(false)}
+          <div className="modal-scroll min-h-0 flex-1 overflow-y-auto p-5">
+            {renderFilterControls(false)}
+          </div>
         </aside>
 
         {/* RIGHT: Product Grid, Active Filter Chips & Latest-25 Pagination */}

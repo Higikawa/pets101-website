@@ -58,28 +58,34 @@ body {
   background: #b8a892;
 }
 
-/* Keep scrollbars inset from large rounded card corners (rounded-4xl) */
-.modal-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: #d5c9b8 transparent;
+/* Keep scrollbars cleanly inset from large rounded card corners (rounded-4xl).
+   NOTE: In Chromium 121+, scrollbar-width / scrollbar-color disable ::-webkit-scrollbar,
+   so gate the standard properties to browsers without ::-webkit-scrollbar (Firefox). */
+@supports not selector(::-webkit-scrollbar) {
+  .modal-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: #cfc1ae transparent;
+  }
 }
 
 .modal-scroll::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 12px;
+  height: 12px;
 }
 
 .modal-scroll::-webkit-scrollbar-track {
   background: transparent;
-  margin-top: 26px;
-  margin-bottom: 26px;
+  margin-top: 40px;
+  margin-bottom: 40px;
 }
 
 .modal-scroll::-webkit-scrollbar-thumb {
-  background: #d5c9b8;
+  background-color: #cfc1ae;
   border-radius: 9999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
 }
 
 .modal-scroll::-webkit-scrollbar-thumb:hover {
-  background: #b8a892;
+  background-color: #b4a28b;
 }

@@ -5815,23 +5815,27 @@ export default function AdminClient({
                                 </div>
                               </div>
                             ) : (
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-serif text-base font-semibold text-ink">
-                                    {dept.name}
-                                  </span>
-                                  <span className="rounded-full border border-warm-border bg-surface px-2 py-0.5 font-mono text-[10px] text-stone-ink">
-                                    /{dept.slug}
-                                  </span>
-                                  <span className="rounded-full border border-bronze/25 bg-surface px-2.5 py-0.5 text-[11px] font-medium text-bronze">
-                                    #{dept.sort_order}
-                                  </span>
-                                  <span className="rounded-full bg-forest/10 px-2.5 py-0.5 text-[11px] font-semibold text-forest">
-                                    {catCount} cats · {prodCount} products
-                                  </span>
+                              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-serif text-base font-semibold leading-tight text-ink">
+                                      {dept.name}
+                                    </span>
+                                    <span className="shrink-0 rounded-full border border-bronze/25 bg-surface px-2 py-0.5 text-[11px] font-medium text-bronze">
+                                      #{dept.sort_order}
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                                    <span className="truncate rounded-full border border-warm-border bg-surface px-2 py-0.5 font-mono text-[10px] text-stone-ink">
+                                      /{dept.slug}
+                                    </span>
+                                    <span className="shrink-0 rounded-full bg-forest/10 px-2.5 py-0.5 font-semibold text-forest">
+                                      {catCount} cats · {prodCount} products
+                                    </span>
+                                  </div>
                                 </div>
 
-                                <div className="flex flex-wrap items-center gap-1.5">
+                                <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:flex-nowrap">
                                   <div className="inline-flex items-center overflow-hidden rounded-full border border-warm-border bg-surface">
                                     <button
                                       type="button"

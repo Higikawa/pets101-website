@@ -1,16 +1,10 @@
-import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import {
-  ADMIN_2FA_COOKIE_NAME,
-  getVerifiedAdminSessionId,
-  verifyAdmin2faCookie,
-} from "@/lib/admin-2fa";
+import { requireCustomerOrVerifiedAdmin } from "@/lib/admin-2fa";
 import {
   generateAndStoreOrderReceipt,
   type ReceiptOrderRecord,
 } from "@/lib/receipt-pdf";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { createClient } from "@/lib/supabase/server";
 
 export async function GET(
   req: Request,
@@ -24,55 +18,26 @@ export async function GET(
       return NextResponse.json({ error: "Invalid order ID." }, { status: 400 });
     }
 
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json(
-        { error: "Authentication required." },
-        { status: 401 }
-      );
-    }
+    const auth = await requireCustomerOrVerifiedAdmin();
+    if (!auth.ok) return auth.response;
 
     const adminSupabase = createAdminClient();
-    const [orderRes, adminRes] = await Promise.all([
-      adminSupabase
-        .from("orders")
-        .select("*")
-        .eq("id", cleanOrderId)
-        .maybeSingle(),
-      adminSupabase
-        .from("admins")
-        .select("user_id")
-        .eq("user_id", user.id)
-        .maybeSingle(),
-    ]);
+    const { data: orderData, error: orderError } = await adminSupabase
+      .from("orders")
+      .select("*")
+      .eq("id", cleanOrderId)
+      .maybeSingle();
 
-    if (orderRes.error || !orderRes.data) {
+    if (orderError || !orderData) {
       return NextResponse.json({ error: "Order not found." }, { status: 404 });
     }
 
-    const order = orderRes.data as ReceiptOrderRecord;
-    const isAdmin = Boolean(adminRes.data);
-    const cookieStore = await cookies();
-    const sessionId = await getVerifiedAdminSessionId(supabase);
-    const isVerifiedAdmin =
-      isAdmin &&
-      verifyAdmin2faCookie(
-        cookieStore.get(ADMIN_2FA_COOKIE_NAME)?.value,
-        user.id,
-        sessionId
-      );
+    const order = orderData as ReceiptOrderRecord;
+    const isVerifiedAdmin = auth.isAdmin;
 
-    if (order.user_id !== user.id && !isVerifiedAdmin) {
+    if (order.user_id !== auth.user.id && !isVerifiedAdmin) {
       return NextResponse.json(
-        {
-          error: isAdmin
-            ? "Admin 2FA verification required to view customer receipts."
-            : "You are not authorized to view this receipt.",
-        },
+        { error: "You are not authorized to view this receipt." },
         { status: 403 }
       );
     }

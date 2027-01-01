@@ -56,3 +56,72 @@ export function buildWhatsAppBillUrl(bill: WhatsAppCustomerBill): string | null 
 
   return `https://wa.me/${target}?text=${encodeURIComponent(lines.join("\n"))}`;
 }
+
+export function formatExpectedArrivalDate(
+  shippedAtIso: string | null | undefined,
+  estimatedDays: number | null | undefined
+): string | null {
+  const days = Number(estimatedDays);
+  if (!Number.isFinite(days) || days < 1) return null;
+  const baseDate = shippedAtIso ? new Date(shippedAtIso) : new Date();
+  if (Number.isNaN(baseDate.getTime())) return null;
+  const etaDate = new Date(baseDate.getTime() + Math.round(days) * 86400000);
+  try {
+    return new Intl.DateTimeFormat("en-IN", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      timeZone: "Asia/Kolkata",
+    }).format(etaDate);
+  } catch {
+    return null;
+  }
+}
+
+export interface WhatsAppShippingUpdate {
+  invoiceNumber: string;
+  customerPhone: string;
+  customerName: string;
+  shippedAt?: string | null;
+  estimatedDays?: number | null;
+  trackingNote?: string | null;
+}
+
+export function buildWhatsAppShippingUpdateUrl(
+  info: WhatsAppShippingUpdate
+): string | null {
+  const digits = (info.customerPhone || "").replace(/\D/g, "");
+  const last10 = digits.length >= 10 ? digits.slice(-10) : "";
+  if (last10.length !== 10) {
+    return null;
+  }
+
+  const target = `91${last10}`;
+  const days =
+    info.estimatedDays && Number.isFinite(Number(info.estimatedDays))
+      ? Math.max(1, Math.round(Number(info.estimatedDays)))
+      : null;
+  const etaDate = days
+    ? formatExpectedArrivalDate(info.shippedAt, days)
+    : null;
+  const tracking = (info.trackingNote ?? "").trim();
+
+  const lines = [
+    "*PETS N HUMAN*",
+    "(A Health N Wellness Store)",
+    "",
+    `Hi ${info.customerName || "there"},`,
+    `Good news! Your order *${info.invoiceNumber}* has been shipped and is on its way to you.`,
+    ...(days
+      ? [
+          `*Estimated arrival:* ${days} ${days === 1 ? "day" : "days"}${etaDate ? ` (around ${etaDate})` : ""}`,
+        ]
+      : []),
+    ...(tracking ? [`*Courier / Tracking:* ${tracking}`] : []),
+    "",
+    "You can track your order anytime from your Account page.",
+    "Thank you for shopping with Pets & Human!",
+  ];
+
+  return `https://wa.me/${target}?text=${encodeURIComponent(lines.join("\n"))}`;
+}

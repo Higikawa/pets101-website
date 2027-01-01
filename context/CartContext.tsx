@@ -3,6 +3,8 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import {
   getEffectivePrice,
+  getSelectedColorStock,
+  productHasColorVariants,
   type Product,
   type ProductColorOption,
 } from "@/data/products";
@@ -84,6 +86,15 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
           hex: selectedColor.hex.trim() || "#2F4A3C",
         }
       : undefined;
+    const hasVariants = productHasColorVariants(product);
+    if (hasVariants && !normalizedColor) {
+      return;
+    }
+    const maxAllowed = getSelectedColorStock(product, normalizedColor?.name);
+    if (maxAllowed <= 0) {
+      return;
+    }
+
     const targetKey = getCartItemKey(product.id, normalizedColor?.name);
 
     setItems((prev) => {
@@ -93,10 +104,14 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
           targetKey
       );
       if (existing) {
+        const nextQty = Math.min(maxAllowed, existing.quantity + 1);
+        if (nextQty === existing.quantity) {
+          return prev;
+        }
         return prev.map((entry) =>
           getCartItemKey(entry.product.id, entry.selectedColor?.name) ===
           targetKey
-            ? { ...entry, quantity: entry.quantity + 1 }
+            ? { ...entry, product, quantity: nextQty }
             : entry
         );
       }
@@ -126,11 +141,21 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     setItems((prev) =>
-      prev.map((entry) =>
-        getCartItemKey(entry.product.id, entry.selectedColor?.name) === cartKey
-          ? { ...entry, quantity }
-          : entry
-      )
+      prev.map((entry) => {
+        if (
+          getCartItemKey(entry.product.id, entry.selectedColor?.name) !==
+          cartKey
+        ) {
+          return entry;
+        }
+        const maxAllowed = getSelectedColorStock(
+          entry.product,
+          entry.selectedColor?.name
+        );
+        const clamped =
+          maxAllowed > 0 ? Math.min(maxAllowed, quantity) : quantity;
+        return { ...entry, quantity: clamped };
+      })
     );
   };
 

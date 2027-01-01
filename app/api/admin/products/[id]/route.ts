@@ -18,6 +18,10 @@ import {
   findSubcategoryByNameAndCategory,
 } from "@/lib/admin-categories";
 import {
+  parseAndValidateColorVariantsInput,
+  syncProductColorVariants,
+} from "@/lib/admin-color-variants";
+import {
   ADMIN_PRODUCT_SELECT_COLS,
   LEGACY_ADMIN_PRODUCT_SELECT_COLS,
   OPTIONAL_PRODUCT_TEXT_FIELDS,
@@ -320,7 +324,23 @@ export async function PATCH(
     if ("color_options" in body) {
       updateFields.color_options = normalizeColorOptions(body.color_options);
     }
-    if ("stock_quantity" in body) {
+    const hasColorVariantsField = "color_variants" in body;
+    const parsedVariantsRes = hasColorVariantsField
+      ? parseAndValidateColorVariantsInput(body.color_variants)
+      : { ok: true as const, variants: [] };
+    if (!parsedVariantsRes.ok) {
+      return NextResponse.json(
+        { error: parsedVariantsRes.error },
+        { status: 400 }
+      );
+    }
+    const validatedVariants = parsedVariantsRes.variants;
+
+    if (hasColorVariantsField && validatedVariants.length > 0) {
+      const sumStock = validatedVariants.reduce((sum, v) => sum + v.stock, 0);
+      updateFields.stock_quantity = sumStock;
+      updateFields.in_stock = sumStock > 0;
+    } else if ("stock_quantity" in body) {
       const qty = Number(body.stock_quantity);
       if (!Number.isFinite(qty) || qty < 0) {
         return NextResponse.json(
@@ -454,13 +474,33 @@ export async function PATCH(
       resolvedCode = existingCode?.product_code ?? "";
     }
 
+    let syncedVariants: unknown[] | undefined = undefined;
+    if (hasColorVariantsField) {
+      const syncRes = await syncProductColorVariants(
+        adminSupabase,
+        productId,
+        validatedVariants
+      );
+      if (!syncRes.ok) {
+        return NextResponse.json(
+          { error: syncRes.error },
+          { status: syncRes.status }
+        );
+      }
+      syncedVariants = syncRes.variants;
+    }
+
     revalidatePath("/store");
     revalidatePath("/recommend");
     revalidatePath("/admin");
 
     return NextResponse.json({
       ok: true,
-      product: { ...data, product_code: resolvedCode ?? "" },
+      product: {
+        ...data,
+        product_code: resolvedCode ?? "",
+        ...(syncedVariants !== undefined ? { color_variants: syncedVariants } : {}),
+      },
     });
   } catch (err) {
     console.error("Error in PATCH /api/admin/products/[id]:", err);

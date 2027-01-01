@@ -22,10 +22,16 @@ import {
   ShieldCheck,
   ShoppingBag,
   Trash2,
+  Truck,
   User,
   XCircle,
 } from "lucide-react";
-import { getEffectivePrice, type Product } from "@/data/products";
+import {
+  getEffectivePrice,
+  getSelectedColorStock,
+  productHasColorVariants,
+  type Product,
+} from "@/data/products";
 import {
   buildQuizAnswersFromPetProfile,
   getRecommendationResult,
@@ -35,7 +41,10 @@ import { useCart } from "@/context/CartContext";
 import { createClient } from "@/lib/supabase/client";
 import { signOutAction } from "@/app/login/actions";
 import { revalidateStoreAndAdmin } from "@/app/admin/actions";
-import { formatShortOrderId } from "@/lib/whatsapp";
+import {
+  formatExpectedArrivalDate,
+  formatShortOrderId,
+} from "@/lib/whatsapp";
 
 export interface ProfileRow {
   user_id: string;
@@ -91,6 +100,10 @@ export interface OrderRow {
   refund_reason?: string | null;
   refunded_at?: string | null;
   paid_at?: string | null;
+  shipped_at?: string | null;
+  estimated_delivery_days?: number | null;
+  tracking_note?: string | null;
+  closed_at?: string | null;
   created_at: string;
 }
 
@@ -145,6 +158,9 @@ function getStatusBadgeStyle(status: string): string {
   }
   if (normalized === "cancelled") {
     return "border-terracotta/40 bg-terracotta/10 text-terracotta";
+  }
+  if (normalized === "closed") {
+    return "border-stone-ink/30 bg-stone-ink/10 text-stone-ink";
   }
   return "border-bronze/30 bg-muted-surface text-bronze";
 }
@@ -378,20 +394,45 @@ export default function AccountClient({
   };
 
   const handleQuickAddPetMatch = (petId: string, product: Product) => {
-    const stockQty =
-      product.stockQuantity ?? (product.inStock === false ? 0 : 99);
+    const hasVariants = productHasColorVariants(product);
+    const firstInStockVariant = hasVariants
+      ? product.colorVariants?.find((v) => v.stock > 0)
+      : undefined;
+    const defaultColor = hasVariants
+      ? firstInStockVariant
+        ? (product.colorOptions?.find(
+            (c) =>
+              c.name.trim().toLowerCase() ===
+              firstInStockVariant.color_name.trim().toLowerCase()
+          ) ?? {
+            name: firstInStockVariant.color_name,
+            hex: firstInStockVariant.color_hex ?? "#2F4A3C",
+          })
+        : undefined
+      : product.colorOptions && product.colorOptions.length > 0
+        ? product.colorOptions[0]
+        : undefined;
+
+    if (hasVariants && !defaultColor) {
+      return;
+    }
+
+    const stockQty = defaultColor
+      ? getSelectedColorStock(product, defaultColor.name)
+      : (product.stockQuantity ?? (product.inStock === false ? 0 : 99));
     const inCartQty = cartItems
-      .filter((entry) => entry.product.id === product.id)
+      .filter(
+        (entry) =>
+          entry.product.id === product.id &&
+          (entry.selectedColor?.name ?? "").trim().toLowerCase() ===
+            (defaultColor?.name ?? "").trim().toLowerCase()
+      )
       .reduce((sum, entry) => sum + entry.quantity, 0);
 
     if (product.inStock === false || stockQty <= 0 || inCartQty >= stockQty) {
       return;
     }
 
-    const defaultColor =
-      product.colorOptions && product.colorOptions.length > 0
-        ? product.colorOptions[0]
-        : undefined;
     addToCart(product, defaultColor);
 
     const feedbackKey = `${petId}-${product.id}`;
@@ -658,12 +699,24 @@ export default function AccountClient({
                         </div>
                       </div>
 
-                      {/* Order Progress Timeline (Active) or Cancelled Banner */}
-                      {normStatus === "cancelled" ? (
-                        <div className="mt-3.5 flex items-center gap-2 rounded-2xl border border-terracotta/30 bg-terracotta/10 px-3.5 py-2 text-xs font-medium text-terracotta">
-                          <XCircle className="h-4 w-4 shrink-0" />
+                      {/* Order Progress Timeline (Active) or Cancelled / Closed Banner */}
+                      {normStatus === "cancelled" || normStatus === "closed" ? (
+                        <div
+                          className={`mt-3.5 flex items-center gap-2 rounded-2xl border px-3.5 py-2 text-xs font-medium ${
+                            normStatus === "closed"
+                              ? "border-warm-border bg-muted-surface/70 text-stone-ink"
+                              : "border-terracotta/30 bg-terracotta/10 text-terracotta"
+                          }`}
+                        >
+                          {normStatus === "closed" ? (
+                            <CheckCircle2 className="h-4 w-4 shrink-0 text-forest" />
+                          ) : (
+                            <XCircle className="h-4 w-4 shrink-0" />
+                          )}
                           <span>
-                            Order Cancelled
+                            {normStatus === "closed"
+                              ? "Order Closed"
+                              : "Order Cancelled"}
                             {order.payment_status
                               ? ` · Payment: ${order.payment_status}`
                               : ""}
@@ -686,55 +739,87 @@ export default function AccountClient({
                                 : normStatus === "confirmed"
                                   ? 1
                                   : 0;
+                          const etaDate =
+                            normStatus === "shipped" &&
+                            order.estimated_delivery_days
+                              ? formatExpectedArrivalDate(
+                                  order.shipped_at,
+                                  order.estimated_delivery_days
+                                )
+                              : null;
                           return (
-                            <ol
-                              aria-label="Order progress"
-                              className="mt-4 flex items-center justify-between gap-1 rounded-2xl border border-warm-border/70 bg-canvas/70 px-3 py-3"
-                            >
-                              {steps.map((label, idx) => {
-                                const isDone = idx <= stepIndex;
-                                return (
-                                  <li
-                                    key={label}
-                                    className="flex flex-1 items-center last:flex-none"
-                                  >
-                                    <div className="flex flex-col items-center gap-1">
-                                      <span
-                                        className={`flex h-5 w-5 items-center justify-center rounded-full border text-[10px] font-bold transition ${
-                                          isDone
-                                            ? "border-forest bg-forest text-white"
-                                            : "border-warm-border bg-surface text-stone-ink"
-                                        }`}
-                                      >
-                                        {isDone ? (
-                                          <Check className="h-3 w-3" />
-                                        ) : (
-                                          idx + 1
-                                        )}
+                            <>
+                              <ol
+                                aria-label="Order progress"
+                                className="mt-4 flex items-center justify-between gap-1 rounded-2xl border border-warm-border/70 bg-canvas/70 px-3 py-3"
+                              >
+                                {steps.map((label, idx) => {
+                                  const isDone = idx <= stepIndex;
+                                  return (
+                                    <li
+                                      key={label}
+                                      className="flex flex-1 items-center last:flex-none"
+                                    >
+                                      <div className="flex flex-col items-center gap-1">
+                                        <span
+                                          className={`flex h-5 w-5 items-center justify-center rounded-full border text-[10px] font-bold transition ${
+                                            isDone
+                                              ? "border-forest bg-forest text-white"
+                                              : "border-warm-border bg-surface text-stone-ink"
+                                          }`}
+                                        >
+                                          {isDone ? (
+                                            <Check className="h-3 w-3" />
+                                          ) : (
+                                            idx + 1
+                                          )}
+                                        </span>
+                                        <span
+                                          className={`whitespace-nowrap text-[10px] font-semibold ${
+                                            isDone
+                                              ? "text-forest"
+                                              : "text-stone-ink"
+                                          }`}
+                                        >
+                                          {label}
+                                        </span>
+                                      </div>
+                                      {idx < steps.length - 1 && (
+                                        <span
+                                          className={`mx-1.5 mb-4 h-0.5 flex-1 rounded-full ${
+                                            idx < stepIndex
+                                              ? "bg-bronze"
+                                              : "bg-warm-border"
+                                          }`}
+                                        />
+                                      )}
+                                    </li>
+                                  );
+                                })}
+                              </ol>
+                              {normStatus === "shipped" &&
+                                (order.estimated_delivery_days ||
+                                  order.tracking_note) && (
+                                  <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-2xl border border-forest/25 bg-forest/5 px-3.5 py-2 text-xs text-forest">
+                                    <Truck className="h-3.5 w-3.5 shrink-0" />
+                                    {order.estimated_delivery_days && (
+                                      <span className="font-semibold">
+                                        Arriving in ~
+                                        {order.estimated_delivery_days}{" "}
+                                        {order.estimated_delivery_days === 1
+                                          ? "day"
+                                          : "days"}
+                                        {etaDate ? ` (around ${etaDate})` : ""}
                                       </span>
-                                      <span
-                                        className={`whitespace-nowrap text-[10px] font-semibold ${
-                                          isDone
-                                            ? "text-forest"
-                                            : "text-stone-ink"
-                                        }`}
-                                      >
-                                        {label}
-                                      </span>
-                                    </div>
-                                    {idx < steps.length - 1 && (
-                                      <span
-                                        className={`mx-1.5 mb-4 h-0.5 flex-1 rounded-full ${
-                                          idx < stepIndex
-                                            ? "bg-bronze"
-                                            : "bg-warm-border"
-                                        }`}
-                                      />
                                     )}
-                                  </li>
-                                );
-                              })}
-                            </ol>
+                                    {order.tracking_note && (
+                                      <span className="rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium text-bronze">
+                                        {order.tracking_note}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                            </>
                           );
                         })()
                       )}
@@ -1000,20 +1085,71 @@ export default function AccountClient({
           ) : (
             <div className="space-y-5">
               {pets.map((pet) => {
-                const petAnswers = buildQuizAnswersFromPetProfile(pet);
-                const recResult = getRecommendationResult(
-                  petAnswers,
-                  initialProducts
+                const isDynamicPet = Boolean(
+                  pet.active_recommendation_snapshot ||
+                    pet.active_combination_id ||
+                    (pet.quiz_answers &&
+                      Object.keys(pet.quiz_answers).length > 0)
                 );
-                const sortedPicks = [...recResult.picks].sort((a, b) => {
-                  if (a.tier === pet.budget_tier && b.tier !== pet.budget_tier) {
-                    return -1;
+                const hasPendingUpdate = Boolean(
+                  pet.pending_combination_version &&
+                    pet.pending_combination_version !==
+                      pet.dismissed_combination_version &&
+                    pet.pending_recommendation_snapshot
+                );
+
+                const dynamicPicks: {
+                  tier: "high" | "mid" | "low";
+                  tierBadge: string;
+                  product: Product;
+                }[] = [];
+                if (isDynamicPet && pet.active_recommendation_snapshot) {
+                  const prodById = new Map(
+                    initialProducts.map((p) => [p.id, p])
+                  );
+                  const tiers: {
+                    key: "high" | "mid" | "low";
+                    badge: string;
+                  }[] = [
+                    { key: "high", badge: "High Tier" },
+                    { key: "mid", badge: "Mid Tier" },
+                    { key: "low", badge: "Low Budget" },
+                  ];
+                  for (const t of tiers) {
+                    const ids = pet.active_recommendation_snapshot[t.key] ?? [];
+                    for (const pid of ids) {
+                      const prod = prodById.get(pid);
+                      if (prod) {
+                        dynamicPicks.push({
+                          tier: t.key,
+                          tierBadge: t.badge,
+                          product: prod,
+                        });
+                      }
+                    }
                   }
-                  if (b.tier === pet.budget_tier && a.tier !== pet.budget_tier) {
-                    return 1;
-                  }
-                  return 0;
-                });
+                }
+
+                const sortedPicks = isDynamicPet
+                  ? dynamicPicks
+                  : [...getRecommendationResult(
+                      buildQuizAnswersFromPetProfile(pet),
+                      initialProducts
+                    ).picks].sort((a, b) => {
+                      if (
+                        a.tier === pet.budget_tier &&
+                        b.tier !== pet.budget_tier
+                      ) {
+                        return -1;
+                      }
+                      if (
+                        b.tier === pet.budget_tier &&
+                        a.tier !== pet.budget_tier
+                      ) {
+                        return 1;
+                      }
+                      return 0;
+                    });
                 const isDeleting = deletingPetId === pet.id;
 
                 return (
@@ -1029,22 +1165,41 @@ export default function AccountClient({
                           <h3 className="font-serif text-2xl font-semibold text-ink">
                             {pet.pet_name || "Saved Companion"}
                           </h3>
-                          <span className="rounded-full bg-forest/10 px-3 py-0.5 text-xs font-semibold text-forest">
-                            {formatPetTypeLabel(pet.pet_type)}
-                          </span>
-                          {pet.pet_age_years !== null &&
-                            pet.pet_age_years !== undefined && (
-                              <span className="rounded-full bg-muted-surface px-2.5 py-0.5 text-xs font-medium text-bronze">
-                                {Number(pet.pet_age_years)}{" "}
-                                {Number(pet.pet_age_years) === 1 ? "yr" : "yrs"}
+                          {isDynamicPet ? (
+                            <>
+                              <span className="rounded-full bg-forest/10 px-3 py-0.5 text-xs font-semibold text-forest">
+                                {pet.active_recommendation_snapshot
+                                  ? "Saved Recommendations"
+                                  : "Profile Saved"}
                               </span>
-                            )}
-                          <span className="rounded-full bg-muted-surface px-2.5 py-0.5 text-xs font-medium text-stone-ink">
-                            {formatLifeStageLabel(pet.life_stage)}
-                          </span>
-                          <span className="rounded-full border border-terracotta/25 bg-terracotta/10 px-2.5 py-0.5 text-xs font-medium text-bronze">
-                            {formatBudgetTierLabel(pet.budget_tier)}
-                          </span>
+                              {hasPendingUpdate && (
+                                <span className="rounded-full border border-terracotta/35 bg-terracotta/12 px-2.5 py-0.5 text-xs font-semibold text-terracotta">
+                                  Updated Recommendations Available
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <span className="rounded-full bg-forest/10 px-3 py-0.5 text-xs font-semibold text-forest">
+                                {formatPetTypeLabel(pet.pet_type)}
+                              </span>
+                              {pet.pet_age_years !== null &&
+                                pet.pet_age_years !== undefined && (
+                                  <span className="rounded-full bg-muted-surface px-2.5 py-0.5 text-xs font-medium text-bronze">
+                                    {Number(pet.pet_age_years)}{" "}
+                                    {Number(pet.pet_age_years) === 1
+                                      ? "yr"
+                                      : "yrs"}
+                                  </span>
+                                )}
+                              <span className="rounded-full bg-muted-surface px-2.5 py-0.5 text-xs font-medium text-stone-ink">
+                                {formatLifeStageLabel(pet.life_stage)}
+                              </span>
+                              <span className="rounded-full border border-terracotta/25 bg-terracotta/10 px-2.5 py-0.5 text-xs font-medium text-bronze">
+                                {formatBudgetTierLabel(pet.budget_tier)}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
 
@@ -1053,7 +1208,9 @@ export default function AccountClient({
                           href={`/recommend?petId=${encodeURIComponent(pet.id)}`}
                           className="inline-flex items-center gap-1.5 rounded-full bg-forest px-4 py-2 text-xs font-semibold text-white transition hover:bg-forest-dark"
                         >
-                          View Full Recommendations
+                          {hasPendingUpdate
+                            ? "Review Updated Picks"
+                            : "View Full Recommendations"}
                           <ArrowRight className="h-3.5 w-3.5" />
                         </Link>
 
@@ -1108,8 +1265,9 @@ export default function AccountClient({
 
                       {sortedPicks.length === 0 ? (
                         <p className="mt-2 text-xs text-stone-ink">
-                          Currently restocking items for{" "}
-                          {formatPetTypeLabel(pet.pet_type)}.{" "}
+                          {isDynamicPet
+                            ? "Open recommendations for this pet to view or refresh matched products. "
+                            : `Currently restocking items for ${formatPetTypeLabel(pet.pet_type)}. `}
                           <Link
                             href="/store"
                             className="font-semibold text-forest underline"
@@ -1132,29 +1290,60 @@ export default function AccountClient({
                               product.price,
                               discountPct
                             );
-                            const stockQty =
-                              product.stockQuantity ??
-                              (product.inStock === false ? 0 : 99);
-                            const qtyInCart = cartItems
-                              .filter((entry) => entry.product.id === product.id)
-                              .reduce((sum, entry) => sum + entry.quantity, 0);
-                            const atMax =
-                              product.inStock === false ||
-                              stockQty <= 0 ||
-                              qtyInCart >= stockQty;
-                            const feedbackKey = `${pet.id}-${product.id}`;
-                            const isJustAdded = justAddedKey === feedbackKey;
-                            const defaultColor =
-                              product.colorOptions &&
-                              product.colorOptions.length > 0
+                            const hasVariants = productHasColorVariants(product);
+                            const firstInStockVariant = hasVariants
+                              ? product.colorVariants?.find((v) => v.stock > 0)
+                              : undefined;
+                            const defaultColor = hasVariants
+                              ? firstInStockVariant
+                                ? (product.colorOptions?.find(
+                                    (c) =>
+                                      c.name.trim().toLowerCase() ===
+                                      firstInStockVariant.color_name
+                                        .trim()
+                                        .toLowerCase()
+                                  ) ?? {
+                                    name: firstInStockVariant.color_name,
+                                    hex:
+                                      firstInStockVariant.color_hex ?? "#2F4A3C",
+                                  })
+                                : undefined
+                              : product.colorOptions &&
+                                  product.colorOptions.length > 0
                                 ? product.colorOptions[0]
                                 : undefined;
+                            const stockQty = hasVariants
+                              ? defaultColor
+                                ? getSelectedColorStock(
+                                    product,
+                                    defaultColor.name
+                                  )
+                                : 0
+                              : (product.stockQuantity ??
+                                (product.inStock === false ? 0 : 99));
+                            const qtyInCart = cartItems
+                              .filter(
+                                (entry) =>
+                                  entry.product.id === product.id &&
+                                  (entry.selectedColor?.name ?? "")
+                                    .trim()
+                                    .toLowerCase() ===
+                                    (defaultColor?.name ?? "")
+                                      .trim()
+                                      .toLowerCase()
+                              )
+                              .reduce((sum, entry) => sum + entry.quantity, 0);
+                            const isOut =
+                              product.inStock === false || stockQty <= 0;
+                            const atMax = isOut || qtyInCart >= stockQty;
+                            const feedbackKey = `${pet.id}-${product.id}`;
+                            const isJustAdded = justAddedKey === feedbackKey;
 
                             return (
                               <div
                                 key={`${pet.id}-${product.id}-${pick.tier}`}
                                 className={`flex flex-col justify-between rounded-2xl border p-3.5 ${
-                                  pick.tier === pet.budget_tier
+                                  !isDynamicPet && pick.tier === pet.budget_tier
                                     ? "border-forest/35 bg-forest/4"
                                     : "border-warm-border/80 bg-canvas/70"
                                 }`}
@@ -1185,7 +1374,8 @@ export default function AccountClient({
                                   )}
                                   <div className="min-w-0 flex-1">
                                     <span className="inline-block rounded-full bg-muted-surface px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-bronze">
-                                      {pick.tier === pet.budget_tier
+                                      {!isDynamicPet &&
+                                      pick.tier === pet.budget_tier
                                         ? `Best Match · ${pick.tierBadge}`
                                         : pick.tierBadge}
                                     </span>
@@ -1239,7 +1429,7 @@ export default function AccountClient({
                                     }`}
                                   >
                                     {atMax ? (
-                                      "Max in Cart"
+                                      isOut ? "Out of Stock" : "Max in Cart"
                                     ) : isJustAdded ? (
                                       <>
                                         <Check className="h-3 w-3" />

@@ -1,13 +1,9 @@
 import { Suspense } from "react";
-import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
-import {
-  ADMIN_2FA_COOKIE_NAME,
-  getVerifiedAdminSessionId,
-  verifyAdmin2faCookie,
-} from "@/lib/admin-2fa";
+import { resolveUserAuthGate } from "@/lib/admin-2fa";
 import { loadDepartmentsAndCategories } from "@/lib/admin-categories";
+import { loadColorVariantsByProductIds } from "@/lib/admin-color-variants";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import type { DbProductRow } from "@/lib/products";
@@ -59,36 +55,32 @@ interface RawOrderRow {
   }[] | null;
   receipt_path: string | null;
   paid_at: string | null;
+  shipped_at: string | null;
+  estimated_delivery_days: number | null;
+  tracking_note: string | null;
+  shipment_notified_at: string | null;
+  closed_at: string | null;
   created_at: string | null;
 }
 
 async function AdminDataLoader() {
   await connection();
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const gate = await resolveUserAuthGate(supabase);
 
-  if (!user) {
+  if (gate.status === "unauthenticated") {
     redirect("/login");
   }
 
-  const { data: adminRow } = await supabase
-    .from("admins")
-    .select("user_id")
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (!adminRow) {
+  if (gate.status === "customer") {
     redirect("/account");
   }
 
-  const cookieStore = await cookies();
-  const twoFaCookie = cookieStore.get(ADMIN_2FA_COOKIE_NAME)?.value;
-  const sessionId = await getVerifiedAdminSessionId(supabase);
-  if (!verifyAdmin2faCookie(twoFaCookie, user.id, sessionId)) {
+  if (gate.status === "admin_unverified") {
     redirect("/admin/verify");
   }
+
+  const user = gate.user;
 
   const adminSupabase = createAdminClient();
   const prodColsFull: string =
@@ -122,7 +114,7 @@ async function AdminDataLoader() {
     adminSupabase
       .from("orders")
       .select(
-        "id, user_id, invoice_number, status, payment_status, payment_method, subtotal, discount, total, coupon_code, items, shipping_name, shipping_phone, shipping_address, razorpay_order_id, razorpay_payment_id, razorpay_refund_id, refund_amount, refund_status, refund_reason, refunded_at, refund_history, receipt_path, paid_at, created_at"
+        "id, user_id, invoice_number, status, payment_status, payment_method, subtotal, discount, total, coupon_code, items, shipping_name, shipping_phone, shipping_address, razorpay_order_id, razorpay_payment_id, razorpay_refund_id, refund_amount, refund_status, refund_reason, refunded_at, refund_history, receipt_path, paid_at, shipped_at, estimated_delivery_days, tracking_note, shipment_notified_at, closed_at, created_at"
       )
       .order("created_at", { ascending: false }),
   ]);
@@ -140,10 +132,11 @@ async function AdminDataLoader() {
   }
 
   const rawProductsList = (productsRes.data as unknown as DbProductRow[]) ?? [];
-  const taxonomyRes = await loadDepartmentsAndCategories(
-    adminSupabase,
-    rawProductsList
-  );
+  const productIds = rawProductsList.map((p) => p.id).filter(Boolean);
+  const [taxonomyRes, variantsRes] = await Promise.all([
+    loadDepartmentsAndCategories(adminSupabase, rawProductsList),
+    loadColorVariantsByProductIds(adminSupabase, productIds),
+  ]);
 
   if (productsRes.error) {
     console.error("Admin products load error:", productsRes.error);
@@ -176,10 +169,24 @@ async function AdminDataLoader() {
     }
   }
 
-  const mergedProducts: DbProductRow[] = rawProductsList.map((prod) => ({
-    ...prod,
-    product_code: codeMap.get(prod.id) ?? "",
-  }));
+  const mergedProducts: DbProductRow[] = rawProductsList.map((prod) => {
+    const colorVariants = variantsRes.map.get(prod.id) ?? [];
+    const totalFromVariants =
+      colorVariants.length > 0
+        ? colorVariants.reduce((sum, v) => sum + v.stock, 0)
+        : null;
+    return {
+      ...prod,
+      product_code: codeMap.get(prod.id) ?? "",
+      color_variants: colorVariants,
+      ...(totalFromVariants !== null
+        ? {
+            stock_quantity: totalFromVariants,
+            in_stock: totalFromVariants > 0,
+          }
+        : {}),
+    };
+  });
 
   const adminIdSet = new Set(
     ((adminsRes.data ?? []) as { user_id: string }[]).map((row) => row.user_id)
@@ -212,6 +219,15 @@ async function AdminDataLoader() {
     refund_history: Array.isArray(row.refund_history) ? row.refund_history : [],
     receipt_path: row.receipt_path ?? null,
     paid_at: row.paid_at ?? null,
+    shipped_at: row.shipped_at ?? null,
+    estimated_delivery_days:
+      row.estimated_delivery_days !== null &&
+      row.estimated_delivery_days !== undefined
+        ? Number(row.estimated_delivery_days)
+        : null,
+    tracking_note: row.tracking_note ?? "",
+    shipment_notified_at: row.shipment_notified_at ?? null,
+    closed_at: row.closed_at ?? null,
     created_at: row.created_at ?? "",
   }));
 
@@ -264,6 +280,7 @@ async function AdminDataLoader() {
       initialSubcategories={taxonomyRes.subcategories}
       schemaReady={taxonomyRes.schemaReady}
       subcategorySchemaReady={taxonomyRes.subcategorySchemaReady}
+      colorVariantsSchemaReady={variantsRes.schemaReady}
       adminEmail={user.email ?? ""}
       initialLoadError={loadErrors.length > 0 ? loadErrors.join(" · ") : null}
     />

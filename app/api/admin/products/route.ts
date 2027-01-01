@@ -16,6 +16,10 @@ import {
   findSubcategoryByNameAndCategory,
 } from "@/lib/admin-categories";
 import {
+  parseAndValidateColorVariantsInput,
+  syncProductColorVariants,
+} from "@/lib/admin-color-variants";
+import {
   ADMIN_PRODUCT_SELECT_COLS,
   OPTIONAL_PRODUCT_TEXT_FIELDS,
   VALID_BUDGET_TIERS,
@@ -196,7 +200,22 @@ export async function POST(req: Request) {
       resolvedSubcatName = matchedSubcat.name;
     }
 
-    const normalizedStock = Math.max(0, Math.round(stockQuantity));
+    const hasColorVariantsField = Array.isArray(body.color_variants);
+    const parsedVariantsRes = hasColorVariantsField
+      ? parseAndValidateColorVariantsInput(body.color_variants)
+      : { ok: true as const, variants: [] };
+    if (!parsedVariantsRes.ok) {
+      return NextResponse.json(
+        { error: parsedVariantsRes.error },
+        { status: 400 }
+      );
+    }
+    const validatedVariants = parsedVariantsRes.variants;
+
+    const normalizedStock =
+      validatedVariants.length > 0
+        ? validatedVariants.reduce((sum, v) => sum + v.stock, 0)
+        : Math.max(0, Math.round(stockQuantity));
     const normalizedDiscount = Math.max(
       0,
       Math.min(
@@ -279,13 +298,42 @@ export async function POST(req: Request) {
       }
     }
 
+    if (validatedVariants.length > 0) {
+      const syncRes = await syncProductColorVariants(
+        adminSupabase,
+        data.id,
+        validatedVariants
+      );
+      if (!syncRes.ok) {
+        // Roll back created product if variants failed to persist
+        await adminSupabase.from("products").delete().eq("id", data.id);
+        return NextResponse.json(
+          { error: syncRes.error },
+          { status: syncRes.status }
+        );
+      }
+      revalidatePath("/store");
+      revalidatePath("/recommend");
+      revalidatePath("/admin");
+      return NextResponse.json({
+        ok: true,
+        product: {
+          ...data,
+          stock_quantity: syncRes.totalStock,
+          in_stock: syncRes.totalStock > 0,
+          product_code: productCode,
+          color_variants: syncRes.variants,
+        },
+      });
+    }
+
     revalidatePath("/store");
     revalidatePath("/recommend");
     revalidatePath("/admin");
 
     return NextResponse.json({
       ok: true,
-      product: { ...data, product_code: productCode },
+      product: { ...data, product_code: productCode, color_variants: [] },
     });
   } catch (err) {
     console.error("Error in POST /api/admin/products:", err);

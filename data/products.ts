@@ -114,6 +114,43 @@ export interface ProductColorOption {
   name: string;
   hex: string;
   images?: string[];
+  stock?: number;
+}
+
+export interface ProductColorVariant {
+  id?: string;
+  product_id?: string;
+  color_name: string;
+  color_hex: string | null;
+  stock: number;
+  sort_order: number;
+}
+
+export function getSelectedColorStock(
+  product: Pick<Product, "colorVariants" | "stockQuantity" | "inStock">,
+  colorName?: string | null
+): number {
+  const variants = Array.isArray(product.colorVariants)
+    ? product.colorVariants
+    : [];
+  if (variants.length > 0) {
+    const clean = (colorName ?? "").trim().toLowerCase();
+    if (!clean) {
+      return 0;
+    }
+    const matched = variants.find(
+      (v) => v.color_name.trim().toLowerCase() === clean
+    );
+    return matched ? Math.max(0, Math.round(Number(matched.stock) || 0)) : 0;
+  }
+  if (product.inStock === false) return 0;
+  return product.stockQuantity ?? 99;
+}
+
+export function productHasColorVariants(
+  product: Pick<Product, "colorVariants">
+): boolean {
+  return Array.isArray(product.colorVariants) && product.colorVariants.length > 0;
 }
 
 export interface ProductReview {
@@ -322,6 +359,7 @@ export interface Product {
   shelfLife?: string | null;
   galleryImages?: string[];
   colorOptions?: ProductColorOption[];
+  colorVariants?: ProductColorVariant[];
   minAgeYears?: number | null;
   maxAgeYears?: number | null;
   ageMinUnit?: AgeUnit | null;

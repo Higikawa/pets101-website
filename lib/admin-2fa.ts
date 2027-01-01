@@ -244,23 +244,20 @@ export async function sendResendEmail(params: {
   return { ok: true, id: json.id };
 }
 
-export async function requireVerifiedAdmin(): Promise<
-  | { ok: true; user: User; adminEmail: string }
-  | { ok: false; response: NextResponse }
+export async function resolveUserAuthGate(
+  supabase: Awaited<ReturnType<typeof createClient>>
+): Promise<
+  | { status: "unauthenticated" }
+  | { status: "customer"; user: User }
+  | { status: "admin_unverified"; user: User; adminEmail: string; sessionMismatch: boolean }
+  | { status: "admin_verified"; user: User; adminEmail: string; sessionId: string }
 > {
-  const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
   if (!user) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        { error: "Authentication required." },
-        { status: 401 }
-      ),
-    };
+    return { status: "unauthenticated" };
   }
 
   const adminSupabase = createAdminClient();
@@ -271,6 +268,96 @@ export async function requireVerifiedAdmin(): Promise<
     .maybeSingle();
 
   if (!adminRow) {
+    return { status: "customer", user };
+  }
+
+  const adminEmail = (adminRow.email ?? user.email ?? "").trim();
+  const cookieStore = await cookies();
+  const twoFaCookie = cookieStore.get(ADMIN_2FA_COOKIE_NAME)?.value;
+  const sessionId = await getVerifiedAdminSessionId(supabase);
+
+  if (
+    !sessionId ||
+    !verifyAdmin2faCookie(twoFaCookie, user.id, sessionId)
+  ) {
+    return {
+      status: "admin_unverified",
+      user,
+      adminEmail,
+      sessionMismatch: Boolean(twoFaCookie),
+    };
+  }
+
+  return { status: "admin_verified", user, adminEmail, sessionId };
+}
+
+export async function requireCustomerOrVerifiedAdmin(): Promise<
+  | { ok: true; user: User; isAdmin: boolean; adminEmail: string }
+  | { ok: false; response: NextResponse }
+> {
+  const supabase = await createClient();
+  const gate = await resolveUserAuthGate(supabase);
+
+  if (gate.status === "unauthenticated") {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: "Authentication required." },
+        { status: 401 }
+      ),
+    };
+  }
+
+  if (gate.status === "admin_unverified") {
+    const res = NextResponse.json(
+      {
+        error:
+          "Admin 2FA verification required. Please verify your session at /admin/verify.",
+        code: "ADMIN_2FA_REQUIRED",
+      },
+      { status: 403 }
+    );
+    if (gate.sessionMismatch) {
+      res.cookies.set(ADMIN_2FA_COOKIE_NAME, "", getAdmin2faClearCookieOptions());
+    }
+    return { ok: false, response: res };
+  }
+
+  if (gate.status === "admin_verified") {
+    return {
+      ok: true,
+      user: gate.user,
+      isAdmin: true,
+      adminEmail: gate.adminEmail,
+    };
+  }
+
+  return {
+    ok: true,
+    user: gate.user,
+    isAdmin: false,
+    adminEmail: "",
+  };
+}
+
+export async function requireVerifiedAdmin(): Promise<
+  | { ok: true; user: User; adminEmail: string }
+  | { ok: false; response: NextResponse }
+> {
+  const supabase = await createClient();
+  const gate = await resolveUserAuthGate(supabase);
+
+  if (gate.status === "unauthenticated") {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: "Authentication required." },
+        { status: 401 }
+      ),
+    };
+  }
+
+  if (gate.status === "customer") {
     return {
       ok: false,
       response: NextResponse.json(
@@ -280,26 +367,25 @@ export async function requireVerifiedAdmin(): Promise<
     };
   }
 
-  const cookieStore = await cookies();
-  const twoFaCookie = cookieStore.get(ADMIN_2FA_COOKIE_NAME)?.value;
-  const sessionId = await getVerifiedAdminSessionId(supabase);
-  if (!verifyAdmin2faCookie(twoFaCookie, user.id, sessionId)) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        {
-          error:
-            "Admin 2FA verification required. Please verify your session at /admin/verify.",
-        },
-        { status: 403 }
-      ),
-    };
+  if (gate.status === "admin_unverified") {
+    const res = NextResponse.json(
+      {
+        error:
+          "Admin 2FA verification required. Please verify your session at /admin/verify.",
+        code: "ADMIN_2FA_REQUIRED",
+      },
+      { status: 403 }
+    );
+    if (gate.sessionMismatch) {
+      res.cookies.set(ADMIN_2FA_COOKIE_NAME, "", getAdmin2faClearCookieOptions());
+    }
+    return { ok: false, response: res };
   }
 
   return {
     ok: true,
-    user,
-    adminEmail: (adminRow.email ?? user.email ?? "").trim(),
+    user: gate.user,
+    adminEmail: gate.adminEmail,
   };
 }
 

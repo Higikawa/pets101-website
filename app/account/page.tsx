@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
+import { resolveUserAuthGate } from "@/lib/admin-2fa";
 import type { PetProfileRow } from "@/data/recommendations";
 import { getLiveProducts } from "@/lib/products";
 import { createClient } from "@/lib/supabase/server";
@@ -12,15 +13,20 @@ import AccountClient, {
 async function AccountDataLoader() {
   await connection();
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const gate = await resolveUserAuthGate(supabase);
 
-  if (!user) {
+  if (gate.status === "unauthenticated") {
     redirect("/login");
   }
 
-  const [profileRes, ordersRes, adminRes, petsRes, liveProducts] =
+  if (gate.status === "admin_unverified") {
+    redirect("/admin/verify");
+  }
+
+  const user = gate.user;
+  const isAdmin = gate.status === "admin_verified";
+
+  const [profileRes, ordersRes, petsRes, liveProducts] =
     await Promise.all([
       supabase
         .from("profiles")
@@ -30,21 +36,14 @@ async function AccountDataLoader() {
       supabase
         .from("orders")
         .select(
-          "id, user_id, items, subtotal, discount, total, coupon_code, shipping_name, shipping_phone, shipping_address, status, invoice_number, payment_status, payment_method, razorpay_payment_id, razorpay_refund_id, refund_amount, refund_status, refund_reason, refunded_at, paid_at, created_at"
+          "id, user_id, items, subtotal, discount, total, coupon_code, shipping_name, shipping_phone, shipping_address, status, invoice_number, payment_status, payment_method, razorpay_payment_id, razorpay_refund_id, refund_amount, refund_status, refund_reason, refunded_at, paid_at, shipped_at, estimated_delivery_days, tracking_note, closed_at, created_at"
         )
         .eq("user_id", user.id)
         .order("created_at", { ascending: false })
         .limit(25),
       supabase
-        .from("admins")
-        .select("user_id")
-        .eq("user_id", user.id)
-        .maybeSingle(),
-      supabase
         .from("pet_profiles")
-        .select(
-          "id, user_id, pet_name, pet_type, pet_age_years, life_stage, budget_tier, answers, created_at"
-        )
+        .select("*")
         .eq("user_id", user.id)
         .order("created_at", { ascending: false }),
       getLiveProducts(),
@@ -64,7 +63,7 @@ async function AccountDataLoader() {
       initialOrders={(ordersRes.data as OrderRow[]) ?? []}
       initialPets={(petsRes.data as PetProfileRow[]) ?? []}
       initialProducts={liveProducts}
-      isAdmin={Boolean(adminRes.data)}
+      isAdmin={isAdmin}
     />
   );
 }

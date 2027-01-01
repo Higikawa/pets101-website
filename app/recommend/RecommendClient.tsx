@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -10,938 +10,1229 @@ import {
   Award,
   Check,
   CheckCircle2,
-  Leaf,
   Loader2,
   LogIn,
   PawPrint,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
-  ShoppingBag,
+  ShieldCheck,
   Sparkles,
   Store,
 } from "lucide-react";
-import {
-  buildCategorySlug,
-  cleanOptionalText,
-  getCategoriesForStoreDepartment,
-  getEffectivePrice,
-  type DepartmentId,
-  type DepartmentRecord,
-  type Product,
-  type ProductCategoryRecord,
-} from "@/data/products";
-import {
-  QUIZ_QUESTIONS,
-  buildQuizAnswersFromPetProfile,
-  getRecommendationResult,
-  type PetProfileRow,
-  type RecommendationResult,
-} from "@/data/recommendations";
 import ProductCard from "@/components/ProductCard";
-import { useCart } from "@/context/CartContext";
-import { createClient } from "@/lib/supabase/client";
+import type {
+  DynamicQuestion,
+  ExtendedPetProfileRow,
+  HydratedRecommendationTiers,
+  HydratedTierProduct,
+} from "@/lib/recommendations-server";
 
-type WizardPhase = "quiz" | "generating" | "results";
+type ViewMode = "chooser" | "existing-list" | "existing-detail" | "quiz" | "results";
 
-const LOADING_MESSAGES = [
-  "Reviewing your wellness answers...",
-  "Matching live in-stock products across 3 budget tiers...",
-  "Preparing your personalized recommendations...",
+const GUEST_SESSION_KEY = "pnh_pending_recommend_quiz_v1";
+
+const TIER_SECTIONS: {
+  key: "high" | "mid" | "low";
+  title: string;
+  badge: string;
+  pillClass: string;
+}[] = [
+  {
+    key: "high",
+    title: "High Tier",
+    badge: "Premium Reserve",
+    pillClass: "bg-terracotta/15 text-bronze border-terracotta/35",
+  },
+  {
+    key: "mid",
+    title: "Mid Tier",
+    badge: "Balanced Care",
+    pillClass: "bg-bronze/10 text-bronze border-bronze/25",
+  },
+  {
+    key: "low",
+    title: "Low Budget",
+    badge: "Everyday Value",
+    pillClass: "bg-forest/10 text-forest border-forest/20",
+  },
 ];
 
-function formatPetTypeShort(petType: string): string {
-  if (petType === "cats") return "Cat";
-  if (petType === "birds-small") return "Birds & Small";
-  return "Dog";
+function countTierItems(tiers: HydratedRecommendationTiers | null): number {
+  if (!tiers) return 0;
+  return tiers.high.length + tiers.mid.length + tiers.low.length;
 }
 
-function mapAnswersToPetFields(answers: Record<string, string>): {
-  pet_type: "dogs" | "cats" | "birds-small";
-  life_stage: "puppy-kitten" | "adult" | "senior";
-  budget_tier: "low" | "mid" | "premium";
-  defaultAge: string;
-} {
-  const pet_type =
-    answers.recipient === "cats" || answers.recipient === "birds-small"
-      ? answers.recipient
-      : "dogs";
-
-  let life_stage: "puppy-kitten" | "adult" | "senior" = "adult";
-  let defaultAge = "3";
-  if (answers.stage === "young") {
-    life_stage = "puppy-kitten";
-    defaultAge = "0.5";
-  } else if (answers.stage === "senior") {
-    life_stage = "senior";
-    defaultAge = "8";
+function TierGrid({
+  tiers,
+  compact = false,
+}: {
+  tiers: HydratedRecommendationTiers;
+  compact?: boolean;
+}) {
+  const activeSections = TIER_SECTIONS.filter((t) => tiers[t.key].length > 0);
+  if (activeSections.length === 0) {
+    return (
+      <div className="rounded-3xl border border-dashed border-warm-border bg-canvas/60 px-5 py-8 text-center text-sm text-stone-ink">
+        No products are currently configured for this recommendation.
+      </div>
+    );
   }
 
-  let budget_tier: "low" | "mid" | "premium" = "mid";
-  if (answers.priority === "practical") {
-    budget_tier = "low";
-  } else if (answers.priority === "artisan") {
-    budget_tier = "premium";
-  }
+  return (
+    <div className="space-y-6">
+      {activeSections.map((section) => (
+        <div
+          key={section.key}
+          className="rounded-3xl border border-warm-border bg-surface p-5 shadow-xs sm:p-6"
+        >
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-warm-border/75 pb-3">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-semibold uppercase tracking-[0.14em] ${section.pillClass}`}
+            >
+              <Award className="h-3.5 w-3.5" />
+              {section.title}
+            </span>
+            <span className="rounded-full bg-muted-surface px-3 py-0.5 text-xs font-semibold text-bronze">
+              {section.badge}
+            </span>
+          </div>
 
-  return { pet_type, life_stage, budget_tier, defaultAge };
+          <div
+            className={`grid grid-cols-1 gap-5 ${
+              compact ? "sm:grid-cols-2" : "sm:grid-cols-2 lg:grid-cols-3"
+            }`}
+          >
+            {tiers[section.key].map((entry: HydratedTierProduct) =>
+              entry.available && entry.product ? (
+                <ProductCard key={entry.productId} product={entry.product} />
+              ) : (
+                <div
+                  key={entry.productId}
+                  className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-warm-border bg-canvas px-5 py-10 text-center text-xs text-stone-ink"
+                >
+                  <p className="font-semibold text-ink">
+                    Product currently unavailable
+                  </p>
+                  <p className="mt-1">
+                    This item has been removed or retired from our store.
+                  </p>
+                </div>
+              )
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export default function RecommendClient({
-  initialProducts,
-  initialDepartments = [],
-  initialCategories = [],
-  initialPetProfiles = [],
-  userId = null,
+  questions,
+  schemaReady,
+  initialPetProfiles,
+  userId,
+  isUnverifiedAdmin = false,
 }: {
-  initialProducts: Product[];
-  initialDepartments?: DepartmentRecord[];
-  initialCategories?: ProductCategoryRecord[];
-  initialPetProfiles?: PetProfileRow[];
-  userId?: string | null;
+  questions: DynamicQuestion[];
+  schemaReady: boolean;
+  initialPetProfiles: ExtendedPetProfileRow[];
+  userId: string | null;
+  isUnverifiedAdmin?: boolean;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { itemCount, total } = useCart();
-  const supabase = useMemo(() => createClient(), []);
+  const urlPetId = searchParams.get("petId");
+  const urlNewPet = searchParams.get("newPet") === "true";
+  const urlResume = searchParams.get("resume") === "1";
 
-  const initialUrlPetId = searchParams.get("petId");
-  const initialUrlNewPet = searchParams.get("newPet") === "true";
+  const [pets, setPets] = useState<ExtendedPetProfileRow[]>(initialPetProfiles);
+  const [view, setView] = useState<ViewMode>(() => {
+    if (userId && urlPetId) return "existing-detail";
+    if (urlNewPet || urlResume) return "quiz";
+    if (userId) return "chooser";
+    return "quiz";
+  });
 
-  const matchedInitialPet =
-    !initialUrlNewPet && initialUrlPetId
-      ? initialPetProfiles.find((pet) => pet.id === initialUrlPetId) ?? null
-      : null;
-
-  const fallbackPrefillPet =
-    !initialUrlNewPet && !matchedInitialPet && initialPetProfiles.length > 0
-      ? initialPetProfiles[0]
-      : null;
-
-  const [petProfiles, setPetProfiles] =
-    useState<PetProfileRow[]>(initialPetProfiles);
-
-  const [selectedPetId, setSelectedPetId] = useState<string | null>(() =>
-    matchedInitialPet
-      ? matchedInitialPet.id
-      : fallbackPrefillPet
-        ? fallbackPrefillPet.id
-        : null
-  );
-
-  const [phase, setPhase] = useState<WizardPhase>(() =>
-    matchedInitialPet ? "results" : "quiz"
-  );
+  // Quiz state
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, string>>(() => {
-    if (matchedInitialPet) {
-      return buildQuizAnswersFromPetProfile(matchedInitialPet);
-    }
-    if (fallbackPrefillPet) {
-      return buildQuizAnswersFromPetProfile(fallbackPrefillPet);
-    }
-    return {};
-  });
-  const [progress, setProgress] = useState(() =>
-    matchedInitialPet ? 100 : 0
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [matching, setMatching] = useState(false);
+  const [matchedTiers, setMatchedTiers] =
+    useState<HydratedRecommendationTiers | null>(null);
+  const [matchedComboId, setMatchedComboId] = useState<string | null>(null);
+  const [matchedComboVersion, setMatchedComboVersion] = useState<number | null>(
+    null
   );
-  const [result, setResult] = useState<RecommendationResult | null>(() => {
-    if (!matchedInitialPet) return null;
-    return getRecommendationResult(
-      buildQuizAnswersFromPetProfile(matchedInitialPet),
-      initialProducts
-    );
-  });
 
-  const [petNameInput, setPetNameInput] = useState(() => {
-    const source = matchedInitialPet ?? fallbackPrefillPet;
-    return source?.pet_name ?? "";
-  });
-  const [petAgeInput, setPetAgeInput] = useState(() => {
-    const source = matchedInitialPet ?? fallbackPrefillPet;
-    return source?.pet_age_years !== null &&
-      source?.pet_age_years !== undefined
-      ? String(source.pet_age_years)
-      : "";
-  });
+  // Existing Pet Detail state
+  const [activePet, setActivePet] = useState<ExtendedPetProfileRow | null>(null);
+  const [activePetTiers, setActivePetTiers] =
+    useState<HydratedRecommendationTiers | null>(null);
+  const [pendingPetTiers, setPendingPetTiers] =
+    useState<HydratedRecommendationTiers | null>(null);
+  const [hasPendingUpdate, setHasPendingUpdate] = useState(false);
+  const [loadingPetDetail, setLoadingPetDetail] = useState(() =>
+    Boolean(userId && urlPetId)
+  );
+  const [decidingUpdate, setDecidingUpdate] = useState(false);
+
+  // Save prompts
+  const [showSaveRecModal, setShowSaveRecModal] = useState(false);
+  const [petNameInput, setPetNameInput] = useState("");
+  const [petAgeInput, setPetAgeInput] = useState("");
   const [savingPet, setSavingPet] = useState(false);
-  const [saveFeedback, setSaveFeedback] = useState<{
+  const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
 
-  const selectedPet = useMemo(
-    () => petProfiles.find((pet) => pet.id === selectedPetId) ?? null,
-    [petProfiles, selectedPetId]
+  const runMatch = useCallback(async (quizAns: Record<string, string>) => {
+    setMatching(true);
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/recommendations/match", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answers: quizAns }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        matched?: boolean;
+        combinationId?: string | null;
+        version?: number | null;
+        hydrated?: HydratedRecommendationTiers;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !data?.ok) {
+        setFeedback({
+          type: "error",
+          text: data?.error || "Could not load matching recommendations.",
+        });
+        return;
+      }
+
+      setMatchedComboId(data.combinationId ?? null);
+      setMatchedComboVersion(data.version ?? null);
+      setMatchedTiers(data.hydrated ?? { high: [], mid: [], low: [] });
+      setView("results");
+    } catch {
+      setFeedback({
+        type: "error",
+        text: "Network error loading recommendations.",
+      });
+    } finally {
+      setMatching(false);
+    }
+  }, []);
+
+  const loadExistingPet = useCallback(
+    async (petId: string) => {
+      setLoadingPetDetail(true);
+      setFeedback(null);
+      setView("existing-detail");
+      try {
+        const res = await fetch(`/api/account/pets/${encodeURIComponent(petId)}`);
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          pet?: ExtendedPetProfileRow;
+          activeHydrated?: HydratedRecommendationTiers;
+          pendingHydrated?: HydratedRecommendationTiers | null;
+          hasUpdate?: boolean;
+          code?: string;
+          error?: string;
+        } | null;
+
+        if (res.status === 403 && data?.code === "ADMIN_2FA_REQUIRED") {
+          router.push("/admin/verify");
+          return;
+        }
+
+        if (!res.ok || !data?.pet) {
+          setFeedback({
+            type: "error",
+            text: data?.error || "Could not load saved pet recommendations.",
+          });
+          setView("existing-list");
+          return;
+        }
+
+        setActivePet(data.pet);
+        setActivePetTiers(data.activeHydrated ?? { high: [], mid: [], low: [] });
+        setPendingPetTiers(data.pendingHydrated ?? null);
+        setHasPendingUpdate(Boolean(data.hasUpdate));
+        setPets((prev) =>
+          prev.map((p) => (p.id === data.pet!.id ? data.pet! : p))
+        );
+      } catch {
+        setFeedback({
+          type: "error",
+          text: "Network error loading pet profile.",
+        });
+      } finally {
+        setLoadingPetDetail(false);
+      }
+    },
+    [router]
   );
 
-  const currentQuestion = QUIZ_QUESTIONS[currentIndex];
-  const selectedValue = currentQuestion
-    ? answers[currentQuestion.id]
-    : undefined;
-  const totalQuestions = QUIZ_QUESTIONS.length;
-  const quizProgressPercent = Math.round(
-    ((currentIndex + 1) / totalQuestions) * 100
-  );
-
+  // Open ?petId=<id> on mount
   useEffect(() => {
-    if (phase !== "generating") return;
+    if (!userId || !urlPetId) return;
+    let cancelled = false;
+    async function fetchPet() {
+      try {
+        const res = await fetch(
+          `/api/account/pets/${encodeURIComponent(urlPetId!)}`
+        );
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          pet?: ExtendedPetProfileRow;
+          activeHydrated?: HydratedRecommendationTiers;
+          pendingHydrated?: HydratedRecommendationTiers | null;
+          hasUpdate?: boolean;
+          code?: string;
+          error?: string;
+        } | null;
 
-    const startTime = Date.now();
-    const durationMs = 1800;
+        if (cancelled) return;
+        if (res.status === 403 && data?.code === "ADMIN_2FA_REQUIRED") {
+          router.push("/admin/verify");
+          return;
+        }
 
-    const intervalId = setInterval(() => {
-      const elapsed = Date.now() - startTime;
-      const pct = Math.min(100, Math.round((elapsed / durationMs) * 100));
-      setProgress(pct);
-    }, 45);
+        if (!res.ok || !data?.pet) {
+          setFeedback({
+            type: "error",
+            text: data?.error || "Could not load saved pet recommendations.",
+          });
+          setView("existing-list");
+          return;
+        }
 
-    const timeoutId = setTimeout(() => {
-      clearInterval(intervalId);
-      setProgress(100);
-      setResult(getRecommendationResult(answers, initialProducts));
-      setPhase("results");
-    }, durationMs);
-
+        setActivePet(data.pet);
+        setActivePetTiers(data.activeHydrated ?? { high: [], mid: [], low: [] });
+        setPendingPetTiers(data.pendingHydrated ?? null);
+        setHasPendingUpdate(Boolean(data.hasUpdate));
+        setPets((prev) =>
+          prev.map((p) => (p.id === data.pet!.id ? data.pet! : p))
+        );
+      } catch {
+        if (!cancelled) {
+          setFeedback({
+            type: "error",
+            text: "Network error loading pet profile.",
+          });
+        }
+      } finally {
+        if (!cancelled) setLoadingPetDetail(false);
+      }
+    }
+    void fetchPet();
     return () => {
-      clearInterval(intervalId);
-      clearTimeout(timeoutId);
+      cancelled = true;
     };
-  }, [phase, answers, initialProducts]);
+  }, [userId, urlPetId, router]);
 
-  const handleSelectSavedPet = (pet: PetProfileRow) => {
-    const petAnswers = buildQuizAnswersFromPetProfile(pet);
-    setSelectedPetId(pet.id);
-    setAnswers(petAnswers);
-    setPetNameInput(pet.pet_name ?? "");
-    setPetAgeInput(
-      pet.pet_age_years !== null && pet.pet_age_years !== undefined
-        ? String(pet.pet_age_years)
-        : ""
-    );
-    setSaveFeedback(null);
-    setResult(getRecommendationResult(petAnswers, initialProducts));
-    setProgress(100);
-    setPhase("results");
-    window.history.replaceState(
-      null,
-      "",
-      `/recommend?petId=${encodeURIComponent(pet.id)}`
-    );
-  };
-
-  const handleStartNewPet = () => {
-    setSelectedPetId(null);
-    setAnswers({});
-    setPetNameInput("");
-    setPetAgeInput("");
-    setSaveFeedback(null);
-    setCurrentIndex(0);
-    setProgress(0);
-    setResult(null);
-    setPhase("quiz");
-    window.history.replaceState(null, "", "/recommend?newPet=true");
-  };
-
-  const handleSelectOption = (value: string) => {
-    setAnswers((prev) => ({
-      ...prev,
-      [currentQuestion.id]: value,
-    }));
-  };
-
-  const handleNext = () => {
-    if (!selectedValue) return;
-
-    if (currentIndex < totalQuestions - 1) {
-      setCurrentIndex((prev) => prev + 1);
-    } else {
-      setSaveFeedback(null);
-      setProgress(0);
-      setPhase("generating");
+  // Restore guest answers after sign-in (?resume=1)
+  useEffect(() => {
+    if (!urlResume || !userId || typeof window === "undefined") return;
+    let parsed: Record<string, string> | null = null;
+    try {
+      const saved = window.sessionStorage.getItem(GUEST_SESSION_KEY);
+      if (!saved) return;
+      const candidate = JSON.parse(saved) as Record<string, string>;
+      window.sessionStorage.removeItem(GUEST_SESSION_KEY);
+      if (
+        candidate &&
+        typeof candidate === "object" &&
+        Object.keys(candidate).length > 0
+      ) {
+        parsed = candidate;
+      }
+    } catch {
+      return;
     }
-  };
+    if (!parsed) return;
 
-  const handleBack = () => {
-    if (currentIndex > 0) {
-      setCurrentIndex((prev) => prev - 1);
+    let cancelled = false;
+    const restoredAnswers = parsed;
+    async function restoreAndMatch() {
+      try {
+        const res = await fetch("/api/recommendations/match", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ answers: restoredAnswers }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          matched?: boolean;
+          combinationId?: string | null;
+          version?: number | null;
+          hydrated?: HydratedRecommendationTiers;
+          error?: string;
+        } | null;
+
+        if (cancelled) return;
+        setAnswers(restoredAnswers);
+        if (!res.ok || !data?.ok) {
+          setFeedback({
+            type: "error",
+            text: data?.error || "Could not load matching recommendations.",
+          });
+          return;
+        }
+        setMatchedComboId(data.combinationId ?? null);
+        setMatchedComboVersion(data.version ?? null);
+        setMatchedTiers(data.hydrated ?? { high: [], mid: [], low: [] });
+        setView("results");
+      } catch {
+        if (!cancelled) {
+          setAnswers(restoredAnswers);
+          setFeedback({
+            type: "error",
+            text: "Network error loading recommendations.",
+          });
+        }
+      } finally {
+        if (!cancelled) setMatching(false);
+      }
     }
+    void restoreAndMatch();
+    return () => {
+      cancelled = true;
+    };
+  }, [urlResume, userId]);
+
+  const handleGuestLoginRedirect = () => {
+    try {
+      window.sessionStorage.setItem(GUEST_SESSION_KEY, JSON.stringify(answers));
+    } catch {
+      // Ignore storage errors
+    }
+    router.push("/login?next=%2Frecommend%3Fresume%3D1");
   };
 
-  const handleRetake = () => {
-    setAnswers(selectedPet ? buildQuizAnswersFromPetProfile(selectedPet) : {});
-    setSaveFeedback(null);
-    setCurrentIndex(0);
-    setProgress(0);
-    setResult(null);
-    setPhase("quiz");
-  };
-
-  const persistPetProfile = async (mode: "save" | "createNew") => {
-    if (!userId) return;
+  const handleSavePet = async (
+    saveRecommendations: boolean,
+    e?: FormEvent
+  ) => {
+    if (e) e.preventDefault();
+    if (isUnverifiedAdmin) {
+      router.push("/admin/verify");
+      return;
+    }
+    if (!userId) {
+      handleGuestLoginRedirect();
+      return;
+    }
 
     const trimmedName = petNameInput.trim();
     if (!trimmedName) {
-      setSaveFeedback({
+      setFeedback({
         type: "error",
-        text: "Please enter your pet's name before saving.",
+        text: "Please enter a name for your pet.",
       });
       return;
     }
 
-    const { pet_type, life_stage, budget_tier, defaultAge } =
-      mapAnswersToPetFields(answers);
-
-    const parsedAge = Number(
-      petAgeInput.trim() !== "" ? petAgeInput : defaultAge
-    );
-    const safeAge = Number.isFinite(parsedAge)
-      ? Math.max(0, Math.min(35, parsedAge))
-      : 2;
-
     setSavingPet(true);
-    setSaveFeedback(null);
-
-    const payload = {
-      user_id: userId,
-      pet_name: trimmedName,
-      pet_type,
-      pet_age_years: safeAge,
-      life_stage,
-      budget_tier,
-      answers,
-    };
-
+    setFeedback(null);
     try {
-      if (mode === "save" && selectedPetId) {
-        const { data, error } = await supabase
-          .from("pet_profiles")
-          .update(payload)
-          .eq("id", selectedPetId)
-          .eq("user_id", userId)
-          .select(
-            "id, user_id, pet_name, pet_type, pet_age_years, life_stage, budget_tier, answers, created_at"
-          )
-          .single();
+      const res = await fetch("/api/account/pets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pet_name: trimmedName,
+          pet_age_years: petAgeInput.trim() || undefined,
+          quiz_answers: answers,
+          save_recommendations: saveRecommendations,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        pet?: ExtendedPetProfileRow;
+        code?: string;
+        error?: string;
+      } | null;
 
-        if (error || !data) {
-          setSaveFeedback({
-            type: "error",
-            text: error?.message || "Could not update pet profile.",
-          });
-          return;
-        }
-
-        const updatedPet = data as PetProfileRow;
-        setPetProfiles((prev) =>
-          prev.map((p) => (p.id === updatedPet.id ? updatedPet : p))
-        );
-        setSelectedPetId(updatedPet.id);
-        setSaveFeedback({
-          type: "success",
-          text: `Updated "${updatedPet.pet_name}" in your Saved Pets.`,
-        });
-        router.refresh();
-      } else {
-        const { data, error } = await supabase
-          .from("pet_profiles")
-          .insert([payload])
-          .select(
-            "id, user_id, pet_name, pet_type, pet_age_years, life_stage, budget_tier, answers, created_at"
-          )
-          .single();
-
-        if (error || !data) {
-          setSaveFeedback({
-            type: "error",
-            text: error?.message || "Could not save pet profile.",
-          });
-          return;
-        }
-
-        const createdPet = data as PetProfileRow;
-        setPetProfiles((prev) => [createdPet, ...prev]);
-        setSelectedPetId(createdPet.id);
-        window.history.replaceState(
-          null,
-          "",
-          `/recommend?petId=${encodeURIComponent(createdPet.id)}`
-        );
-        setSaveFeedback({
-          type: "success",
-          text: `Saved "${createdPet.pet_name}" to My Pets in your Account.`,
-        });
-        router.refresh();
+      if (res.status === 403 && data?.code === "ADMIN_2FA_REQUIRED") {
+        router.push("/admin/verify");
+        return;
       }
+
+      if (!res.ok || !data?.pet) {
+        setFeedback({
+          type: "error",
+          text: data?.error || "Could not save pet profile.",
+        });
+        return;
+      }
+
+      setPets((prev) => [data.pet!, ...prev]);
+      setShowSaveRecModal(false);
+      setFeedback({
+        type: "success",
+        text: saveRecommendations
+          ? `Saved "${data.pet.pet_name}" with these recommendations!`
+          : `Saved pet profile "${data.pet.pet_name}" (quiz answers only).`,
+      });
+      router.refresh();
     } catch {
-      setSaveFeedback({
+      setFeedback({
         type: "error",
-        text: "Unexpected error saving pet profile.",
+        text: "Network error saving pet profile.",
       });
     } finally {
       setSavingPet(false);
     }
   };
 
-  const handleSavePetForm = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    void persistPetProfile("save");
+  const handleAttachRecsToExistingPet = async (pet: ExtendedPetProfileRow) => {
+    setSavingPet(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/account/pets/${encodeURIComponent(pet.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          quiz_answers: answers,
+          save_recommendations: true,
+        }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => null);
+        setFeedback({ type: "error", text: d?.error || "Could not attach picks." });
+        return;
+      }
+      setFeedback({
+        type: "success",
+        text: `Saved these recommendations to "${pet.pet_name}".`,
+      });
+      await loadExistingPet(pet.id);
+    } finally {
+      setSavingPet(false);
+    }
   };
 
-  const loadingMessageIndex = progress < 38 ? 0 : progress < 78 ? 1 : 2;
-  const isPetRecipient = answers.recipient !== "human-wellness";
-  const activeRecipientDept: DepartmentId =
-    answers.recipient === "cats" ||
-    answers.recipient === "birds-small" ||
-    answers.recipient === "human-wellness"
-      ? answers.recipient
-      : "dogs";
-  const recipientCategories = useMemo(
-    () =>
-      getCategoriesForStoreDepartment(
-        initialCategories,
-        initialProducts,
-        activeRecipientDept,
-        initialDepartments
-      ),
-    [initialCategories, initialProducts, activeRecipientDept, initialDepartments]
-  );
+  const handleUpdateDecision = async (decision: "accept" | "decline") => {
+    if (!activePet) return;
+    setDecidingUpdate(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/account/pets/${encodeURIComponent(activePet.id)}/recommendation-decision`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision }),
+        }
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        pet?: ExtendedPetProfileRow;
+        activeHydrated?: HydratedRecommendationTiers;
+        code?: string;
+        error?: string;
+      } | null;
+
+      if (res.status === 403 && data?.code === "ADMIN_2FA_REQUIRED") {
+        router.push("/admin/verify");
+        return;
+      }
+      if (!res.ok || !data?.pet) {
+        setFeedback({
+          type: "error",
+          text: data?.error || "Could not save your decision.",
+        });
+        return;
+      }
+
+      setActivePet(data.pet);
+      setActivePetTiers(data.activeHydrated ?? { high: [], mid: [], low: [] });
+      setPendingPetTiers(null);
+      setHasPendingUpdate(false);
+      setPets((prev) =>
+        prev.map((p) => (p.id === data.pet!.id ? data.pet! : p))
+      );
+      setFeedback({
+        type: "success",
+        text:
+          decision === "accept"
+            ? "Updated! Your pet profile now shows the new recommendations."
+            : "Declined. Your previously saved recommendations remain unchanged.",
+      });
+    } catch {
+      setFeedback({
+        type: "error",
+        text: "Network error saving your decision.",
+      });
+    } finally {
+      setDecidingUpdate(false);
+    }
+  };
+
+  const startNewPetQuiz = () => {
+    setActivePet(null);
+    setActivePetTiers(null);
+    setPendingPetTiers(null);
+    setHasPendingUpdate(false);
+    setAnswers({});
+    setCurrentIndex(0);
+    setMatchedTiers(null);
+    setMatchedComboId(null);
+    setMatchedComboVersion(null);
+    setPetNameInput("");
+    setPetAgeInput("");
+    setShowSaveRecModal(false);
+    setFeedback(null);
+    setView("quiz");
+  };
+
+  const currentQuestion = questions[currentIndex];
+  const selectedOptionId = currentQuestion ? answers[currentQuestion.id] : undefined;
+  const totalQuestions = questions.length;
+  const progressPct =
+    totalQuestions > 0
+      ? Math.round(((currentIndex + 1) / totalQuestions) * 100)
+      : 0;
 
   return (
-    <div className="mx-auto max-w-6xl px-4 pb-12 pt-6 sm:px-6 sm:pt-8">
-      {/* Prominent Horizontal Saved Pets Bar (when logged in) */}
-      {userId && (
-        <section
-          aria-label="Saved pets selector"
-          data-testid="saved-pets-bar"
-          className="mb-6 rounded-3xl border border-warm-border bg-surface px-4 py-3.5 shadow-xs sm:px-5"
+    <div className="mx-auto max-w-6xl px-4 pb-16 pt-6 sm:px-6 sm:pt-8">
+      {isUnverifiedAdmin && (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-forest/30 bg-forest/8 px-5 py-3.5 text-xs text-forest">
+          <span className="inline-flex items-center gap-2 font-medium">
+            <ShieldCheck className="h-4 w-4 shrink-0" />
+            Complete Admin 2FA verification to access saved pets and account features.
+          </span>
+          <Link
+            href="/admin/verify"
+            className="rounded-full bg-forest px-4 py-1.5 font-semibold text-white hover:bg-forest-dark"
+          >
+            Verify Identity
+          </Link>
+        </div>
+      )}
+
+      {feedback && (
+        <div
+          role="status"
+          className={`mb-5 flex items-center gap-2 rounded-2xl border px-4 py-3 text-xs font-medium sm:text-sm ${
+            feedback.type === "success"
+              ? "border-forest/30 bg-forest/10 text-forest"
+              : "border-terracotta/40 bg-terracotta/10 text-terracotta"
+          }`}
         >
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
-              <PawPrint className="h-3.5 w-3.5 text-terracotta" />
-              Saved Pets
-            </span>
+          {feedback.type === "success" ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+          ) : (
+            <AlertCircle className="h-4 w-4 shrink-0" />
+          )}
+          <span>{feedback.text}</span>
+        </div>
+      )}
 
-            <div className="flex flex-wrap items-center gap-2">
-              {petProfiles.map((pet) => {
-                const isActive = selectedPetId === pet.id;
-                return (
-                  <button
-                    key={pet.id}
-                    type="button"
-                    data-testid="saved-pet-pill"
-                    onClick={() => handleSelectSavedPet(pet)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
-                      isActive
-                        ? "border-forest bg-forest text-white shadow-xs"
-                        : "border-warm-border bg-canvas text-ink hover:border-forest/40 hover:text-forest"
-                    }`}
-                  >
-                    <span>
-                      {pet.pet_name} · {formatPetTypeShort(pet.pet_type)}
-                    </span>
-                  </button>
-                );
-              })}
+      {/* Logged-in Chooser: Existing Pet vs New Pet */}
+      {view === "chooser" && userId && (
+        <section className="mx-auto max-w-3xl text-center">
+          <span className="inline-flex items-center gap-2 rounded-full border border-terracotta/30 bg-terracotta/10 px-4 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-bronze">
+            <Sparkles className="h-3.5 w-3.5 text-terracotta" />
+            Guided Recommendations
+          </span>
+          <h1 className="mt-4 font-serif text-3xl font-semibold text-ink sm:text-4xl">
+            Who are we finding care for?
+          </h1>
+          <p className="mx-auto mt-2 max-w-xl text-sm text-stone-ink">
+            Jump straight into a saved pet&apos;s recommendations or answer a few
+            quick questions for a new companion.
+          </p>
 
-              <button
-                type="button"
-                onClick={handleStartNewPet}
-                className={`inline-flex items-center gap-1 rounded-full border border-dashed px-3.5 py-1.5 text-xs font-semibold transition ${
-                  selectedPetId === null && phase === "quiz"
-                    ? "border-terracotta bg-terracotta/12 text-terracotta"
-                    : "border-bronze/40 bg-canvas text-bronze hover:border-forest hover:text-forest"
-                }`}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add Another Pet
-              </button>
-            </div>
+          <div className="mt-8 grid grid-cols-1 gap-5 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setView("existing-list")}
+              className="flex flex-col items-center rounded-4xl border border-warm-border bg-surface p-8 text-center shadow-sm transition hover:-translate-y-0.5 hover:border-forest/40 hover:shadow-md"
+            >
+              <div className="flex h-14 w-14 items-center justify-center rounded-3xl bg-forest/10 text-forest">
+                <PawPrint className="h-6 w-6" />
+              </div>
+              <h2 className="mt-4 font-serif text-2xl font-semibold text-ink">
+                Existing Pet
+              </h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-stone-ink">
+                View saved recommendations immediately ({pets.length}{" "}
+                {pets.length === 1 ? "pet" : "pets"}) without re-taking the quiz.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={startNewPetQuiz}
+              className="flex flex-col items-center rounded-4xl border border-warm-border bg-surface p-8 text-center shadow-sm transition hover:-translate-y-0.5 hover:border-bronze/45 hover:shadow-md"
+            >
+              <div className="flex h-14 w-14 items-center justify-center rounded-3xl bg-terracotta/15 text-bronze">
+                <Plus className="h-6 w-6" />
+              </div>
+              <h2 className="mt-4 font-serif text-2xl font-semibold text-ink">
+                New Pet
+              </h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-stone-ink">
+                Answer our curated questions to discover High, Mid, and Low Budget
+                matches.
+              </p>
+            </button>
           </div>
         </section>
       )}
 
-      {phase === "quiz" && (
+      {/* Existing Pets Selector List */}
+      {view === "existing-list" && userId && (
+        <section className="mx-auto max-w-4xl space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <button
+                type="button"
+                onClick={() => setView("chooser")}
+                className="inline-flex items-center gap-1 text-xs font-medium text-stone-ink hover:text-forest"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" /> Back
+              </button>
+              <h1 className="mt-1 font-serif text-3xl font-semibold text-ink">
+                Select a Saved Pet
+              </h1>
+            </div>
+            <button
+              type="button"
+              onClick={startNewPetQuiz}
+              className="inline-flex items-center gap-1.5 rounded-full bg-forest px-5 py-2.5 text-xs font-semibold text-white hover:bg-forest-dark"
+            >
+              <Plus className="h-4 w-4" /> New Pet
+            </button>
+          </div>
+
+          {pets.length === 0 ? (
+            <div className="rounded-4xl border border-warm-border bg-surface px-6 py-14 text-center shadow-sm">
+              <p className="font-serif text-2xl font-semibold text-ink">
+                No saved pets yet
+              </p>
+              <p className="mt-2 text-sm text-stone-ink">
+                Take the New Pet quiz to save your companion&apos;s recommendations.
+              </p>
+              <button
+                type="button"
+                onClick={startNewPetQuiz}
+                className="mt-5 inline-flex items-center gap-2 rounded-full bg-forest px-6 py-2.5 text-sm font-semibold text-white"
+              >
+                Start New Pet Quiz
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {pets.map((pet) => (
+                <button
+                  key={pet.id}
+                  type="button"
+                  data-testid="existing-pet-card"
+                  onClick={() => void loadExistingPet(pet.id)}
+                  className="flex items-center justify-between gap-4 rounded-3xl border border-warm-border bg-surface p-5 text-left shadow-sm transition hover:border-forest/40 hover:shadow-md"
+                >
+                  <div>
+                    <h2 className="font-serif text-2xl font-semibold text-ink">
+                      {pet.pet_name}
+                    </h2>
+                    <p className="mt-1 text-xs text-stone-ink">
+                      {pet.active_recommendation_snapshot
+                        ? "Saved recommendations ready"
+                        : "Profile saved — no recommendations attached yet"}
+                    </p>
+                    {pet.pending_combination_version && (
+                      <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-terracotta/15 px-2.5 py-0.5 text-[10px] font-semibold text-terracotta">
+                        <RefreshCw className="h-3 w-3" />
+                        Update available
+                      </span>
+                    )}
+                  </div>
+                  <ArrowRight className="h-5 w-5 shrink-0 text-forest" />
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Existing Pet Saved Recommendations + Update Consent Flow */}
+      {view === "existing-detail" && (
+        <section className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-4xl border border-warm-border bg-surface p-5 shadow-sm sm:p-6">
+            <div>
+              <button
+                type="button"
+                onClick={() => setView(userId ? "existing-list" : "chooser")}
+                className="inline-flex items-center gap-1 text-xs font-medium text-stone-ink hover:text-forest"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" /> Back to Saved Pets
+              </button>
+              <h1 className="mt-1 font-serif text-3xl font-semibold text-ink">
+                {activePet ? `${activePet.pet_name}'s Recommendations` : "Loading Pet..."}
+              </h1>
+              {activePet?.active_combination_version && (
+                <p className="mt-1 text-xs text-stone-ink">
+                  Saved from recommendation set v
+                  {activePet.active_combination_version} · live pricing &amp; stock
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={startNewPetQuiz}
+                className="inline-flex items-center gap-1.5 rounded-full border border-warm-border bg-canvas px-4 py-2 text-xs font-semibold text-ink hover:border-forest/40"
+              >
+                <Plus className="h-3.5 w-3.5" /> New Pet
+              </button>
+              <Link
+                href="/store"
+                className="inline-flex items-center gap-1.5 rounded-full bg-forest px-4 py-2 text-xs font-semibold text-white hover:bg-forest-dark"
+              >
+                <Store className="h-3.5 w-3.5" /> Browse Store
+              </Link>
+            </div>
+          </div>
+
+          {loadingPetDetail ? (
+            <div className="flex items-center justify-center gap-2 rounded-4xl border border-warm-border bg-surface py-16 text-sm text-stone-ink">
+              <Loader2 className="h-4 w-4 animate-spin text-forest" />
+              Checking live stock and recommendation updates...
+            </div>
+          ) : hasPendingUpdate && activePetTiers && pendingPetTiers ? (
+            <div className="space-y-6">
+              <div className="rounded-4xl border border-terracotta/40 bg-terracotta/8 p-5 sm:p-6">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.16em] text-terracotta">
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Updated Recommendation Available
+                    </p>
+                    <h2 className="mt-1 font-serif text-2xl font-semibold text-ink">
+                      We updated the picks for {activePet?.pet_name}
+                    </h2>
+                    <p className="mt-1 text-xs text-stone-ink">
+                      Compare your current saved picks with the new version (v
+                      {activePet?.pending_combination_version}) below. Accepting
+                      replaces your saved list; declining keeps your current list.
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap gap-2">
+                    <button
+                      type="button"
+                      data-testid="accept-rec-update-btn"
+                      disabled={decidingUpdate}
+                      onClick={() => void handleUpdateDecision("accept")}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-forest px-5 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-forest-dark disabled:opacity-60"
+                    >
+                      {decidingUpdate && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      <Check className="h-3.5 w-3.5" />
+                      Accept Update
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="decline-rec-update-btn"
+                      disabled={decidingUpdate}
+                      onClick={() => void handleUpdateDecision("decline")}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-warm-border bg-surface px-5 py-2.5 text-xs font-semibold text-ink hover:bg-muted-surface disabled:opacity-60"
+                    >
+                      Decline
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+                <div className="space-y-3 rounded-4xl border border-warm-border bg-canvas/80 p-4 sm:p-5">
+                  <p className="text-xs font-semibold uppercase tracking-[0.16em] text-bronze">
+                    Current Saved Picks (v{activePet?.active_combination_version ?? 1})
+                  </p>
+                  <TierGrid tiers={activePetTiers} compact />
+                </div>
+
+                <div className="space-y-3 rounded-4xl border border-forest/35 bg-forest/5 p-4 sm:p-5">
+                  <p className="text-xs font-semibold uppercase tracking-[0.16em] text-forest">
+                    New Updated Picks (v{activePet?.pending_combination_version})
+                  </p>
+                  <TierGrid tiers={pendingPetTiers} compact />
+                </div>
+              </div>
+            </div>
+          ) : activePetTiers && countTierItems(activePetTiers) > 0 ? (
+            <TierGrid tiers={activePetTiers} />
+          ) : (
+            <div className="rounded-4xl border border-warm-border bg-surface px-6 py-14 text-center shadow-sm">
+              <p className="font-serif text-2xl font-semibold text-ink">
+                No recommendations saved for {activePet?.pet_name} yet
+              </p>
+              <p className="mx-auto mt-2 max-w-md text-sm text-stone-ink">
+                Answer the questions to generate and attach curated picks to this
+                pet profile.
+              </p>
+              <button
+                type="button"
+                onClick={startNewPetQuiz}
+                className="mt-5 inline-flex items-center gap-2 rounded-full bg-forest px-6 py-2.5 text-sm font-semibold text-white"
+              >
+                Take Questionnaire
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Dynamic Quiz View (New Pet / Guests) */}
+      {view === "quiz" && (
         <section className="mx-auto max-w-3xl">
           <div className="space-y-2 text-center">
-            <div>
-              <span className="inline-flex items-center gap-2 rounded-full border border-terracotta/30 bg-terracotta/10 px-4 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-bronze">
-                <Sparkles className="h-3.5 w-3.5 text-terracotta" />
-                Guided Recommendation Finder
-              </span>
-            </div>
-            {selectedPet && (
+            {userId && (
               <div>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-forest/25 bg-forest/10 px-3.5 py-1 text-xs font-medium text-forest">
-                  <Check className="h-3.5 w-3.5" />
-                  Pre-filled from your Saved Pet Profile ({selectedPet.pet_name}
-                  )
-                </span>
-              </div>
-            )}
-          </div>
-
-          <div className="mt-6 overflow-hidden rounded-4xl border border-warm-border bg-surface p-6 shadow-sm sm:p-10">
-            <div className="flex items-center justify-between gap-4 text-xs font-semibold uppercase tracking-[0.16em] text-bronze">
-              <span>
-                Question {currentIndex + 1} of {totalQuestions}
-              </span>
-              <span>{quizProgressPercent}% Complete</span>
-            </div>
-
-            <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-muted-surface">
-              <div
-                className="h-full rounded-full bg-forest transition-all duration-300"
-                style={{ width: `${quizProgressPercent}%` }}
-              />
-            </div>
-
-            <h1 className="mt-8 font-serif text-3xl font-semibold leading-tight text-ink sm:text-4xl">
-              {currentQuestion.title}
-            </h1>
-            <p className="mt-2.5 text-sm leading-relaxed text-stone-ink sm:text-base">
-              {currentQuestion.subtitle}
-            </p>
-
-            <div className="mt-8 space-y-3.5">
-              {currentQuestion.options.map((option) => {
-                const isSelected = selectedValue === option.value;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    onClick={() => handleSelectOption(option.value)}
-                    className={`flex w-full items-center justify-between gap-4 rounded-3xl border p-5 text-left transition-all duration-200 ${
-                      isSelected
-                        ? "border-forest bg-forest/8 shadow-sm"
-                        : "border-warm-border bg-canvas/70 hover:border-bronze/40 hover:bg-canvas"
-                    }`}
-                  >
-                    <div>
-                      <span className="block font-serif text-xl font-semibold text-ink">
-                        {option.label}
-                      </span>
-                      <span className="mt-1 block text-sm text-stone-ink">
-                        {option.description}
-                      </span>
-                    </div>
-
-                    <span
-                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition ${
-                        isSelected
-                          ? "border-forest bg-forest text-white"
-                          : "border-warm-border bg-surface text-transparent"
-                      }`}
-                    >
-                      <Check className="h-4 w-4" />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="mt-9 flex items-center justify-between gap-4 border-t border-warm-border/80 pt-6">
-              <button
-                type="button"
-                onClick={handleBack}
-                disabled={currentIndex === 0}
-                className={`inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium transition ${
-                  currentIndex === 0
-                    ? "cursor-not-allowed text-stone-ink/40"
-                    : "border border-warm-border bg-canvas text-ink hover:bg-muted-surface"
-                }`}
-              >
-                <ArrowLeft className="h-4 w-4" />
-                Back
-              </button>
-
-              <button
-                type="button"
-                onClick={handleNext}
-                disabled={!selectedValue}
-                className={`inline-flex items-center gap-2 rounded-full px-7 py-3 text-sm font-semibold transition ${
-                  selectedValue
-                    ? "bg-forest text-white shadow-sm hover:bg-forest-dark"
-                    : "cursor-not-allowed bg-muted-surface text-stone-ink/60"
-                }`}
-              >
-                {currentIndex === totalQuestions - 1
-                  ? "Generate Recommendations"
-                  : "Next Question"}
-                <ArrowRight className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {phase === "generating" && (
-        <section className="mx-auto max-w-xl py-16">
-          <div className="rounded-4xl border border-warm-border bg-surface p-8 text-center shadow-sm sm:p-12">
-            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl bg-forest/10 text-forest">
-              <Leaf className="h-7 w-7 animate-pulse" />
-            </div>
-
-            <h1 className="mt-6 font-serif text-3xl font-semibold text-ink">
-              Generating Your Recommendation
-            </h1>
-            <p className="mt-2 text-sm text-stone-ink">
-              {LOADING_MESSAGES[loadingMessageIndex]}
-            </p>
-
-            <div className="mt-8 h-3 w-full overflow-hidden rounded-full bg-muted-surface">
-              <div
-                className="h-full rounded-full bg-linear-to-r from-forest via-bronze to-terracotta transition-all duration-100"
-                style={{ width: `${progress}%` }}
-              />
-            </div>
-
-            <p className="mt-3 text-xs font-semibold uppercase tracking-[0.2em] text-bronze">
-              {progress}% Ready
-            </p>
-          </div>
-        </section>
-      )}
-
-      {phase === "results" && result && (
-        <section>
-          <div className="rounded-4xl border border-warm-border bg-surface p-6 shadow-sm sm:p-8">
-            <div className="flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
-              <div className="max-w-2xl">
-                <span
-                  data-testid="matched-pet-badge"
-                  className="inline-flex items-center gap-2 rounded-full bg-forest/10 px-3.5 py-1 text-xs font-semibold uppercase tracking-[0.18em] text-forest"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-terracotta" />
-                  {selectedPet
-                    ? `Matched For ${selectedPet.pet_name}`
-                    : "We Would Like to Suggest"}
-                </span>
-                <h1 className="mt-3 font-serif text-3xl font-semibold text-ink sm:text-4xl">
-                  {result.headline}
-                </h1>
-                <p className="mt-2.5 text-sm leading-relaxed text-stone-ink sm:text-base">
-                  {result.summary}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap gap-2.5">
                 <button
                   type="button"
-                  onClick={handleRetake}
-                  className="inline-flex items-center gap-2 rounded-full border border-warm-border bg-canvas px-4 py-2.5 text-xs font-semibold text-ink transition hover:bg-muted-surface"
+                  onClick={() => setView("chooser")}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-stone-ink hover:text-forest"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Retake Questionnaire
+                  <ArrowLeft className="h-3.5 w-3.5" /> Back to Existing / New Pet
+                </button>
+              </div>
+            )}
+            <span className="inline-flex items-center gap-2 rounded-full border border-terracotta/30 bg-terracotta/10 px-4 py-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-bronze">
+              <Sparkles className="h-3.5 w-3.5 text-terracotta" />
+              Guided Recommendation Finder
+            </span>
+          </div>
+
+          {!schemaReady || questions.length === 0 ? (
+            <div className="mt-6 rounded-4xl border border-warm-border bg-surface px-6 py-14 text-center shadow-sm">
+              <h1 className="font-serif text-3xl font-semibold text-ink">
+                Recommendations are being set up
+              </h1>
+              <p className="mx-auto mt-2 max-w-md text-sm text-stone-ink">
+                Recommendations are being set up. Please browse the full store
+                in the meantime.
+              </p>
+              <Link
+                href="/store"
+                className="mt-5 inline-flex items-center gap-2 rounded-full bg-forest px-6 py-3 text-sm font-semibold text-white hover:bg-forest-dark"
+              >
+                <Store className="h-4 w-4" /> Browse Full Store
+              </Link>
+            </div>
+          ) : matching ? (
+            <div className="mt-6 flex flex-col items-center justify-center rounded-4xl border border-warm-border bg-surface py-16 text-center shadow-sm">
+              <Loader2 className="h-7 w-7 animate-spin text-forest" />
+              <p className="mt-4 font-serif text-2xl font-semibold text-ink">
+                Finding your best matches...
+              </p>
+            </div>
+          ) : currentQuestion ? (
+            <div className="mt-6 overflow-hidden rounded-4xl border border-warm-border bg-surface p-6 shadow-sm sm:p-10">
+              <div className="flex items-center justify-between gap-4 text-xs font-semibold uppercase tracking-[0.16em] text-bronze">
+                <span>
+                  Question {currentIndex + 1} of {totalQuestions}
+                </span>
+                <span>{progressPct}% Complete</span>
+              </div>
+              <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-muted-surface">
+                <div
+                  className="h-full rounded-full bg-forest transition-all duration-300"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+
+              <h1 className="mt-8 font-serif text-3xl font-semibold leading-tight text-ink sm:text-4xl">
+                {currentQuestion.prompt}
+              </h1>
+
+              <div className="mt-8 space-y-3">
+                {currentQuestion.options.map((option) => {
+                  const isSelected = selectedOptionId === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      onClick={() =>
+                        setAnswers((prev) => ({
+                          ...prev,
+                          [currentQuestion.id]: option.id,
+                        }))
+                      }
+                      className={`flex w-full items-center justify-between gap-4 rounded-3xl border p-5 text-left transition ${
+                        isSelected
+                          ? "border-forest bg-forest/8 shadow-sm"
+                          : "border-warm-border bg-canvas/70 hover:border-bronze/40 hover:bg-canvas"
+                      }`}
+                    >
+                      <span className="font-serif text-xl font-semibold text-ink">
+                        {option.label}
+                      </span>
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border ${
+                          isSelected
+                            ? "border-forest bg-forest text-white"
+                            : "border-warm-border bg-surface text-transparent"
+                        }`}
+                      >
+                        <Check className="h-4 w-4" />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-9 flex items-center justify-between gap-4 border-t border-warm-border/80 pt-6">
+                <button
+                  type="button"
+                  disabled={currentIndex === 0}
+                  onClick={() => setCurrentIndex((prev) => Math.max(0, prev - 1))}
+                  className={`inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium ${
+                    currentIndex === 0
+                      ? "cursor-not-allowed text-stone-ink/40"
+                      : "border border-warm-border bg-canvas text-ink hover:bg-muted-surface"
+                  }`}
+                >
+                  <ArrowLeft className="h-4 w-4" /> Back
+                </button>
+                <button
+                  type="button"
+                  disabled={!selectedOptionId}
+                  onClick={() => {
+                    if (!selectedOptionId) return;
+                    if (currentIndex < totalQuestions - 1) {
+                      setCurrentIndex((prev) => prev + 1);
+                    } else {
+                      void runMatch(answers);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-2 rounded-full px-7 py-3 text-sm font-semibold ${
+                    selectedOptionId
+                      ? "bg-forest text-white shadow-sm hover:bg-forest-dark"
+                      : "cursor-not-allowed bg-muted-surface text-stone-ink/60"
+                  }`}
+                >
+                  {currentIndex === totalQuestions - 1
+                    ? "Show Recommendations"
+                    : "Next Question"}
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </section>
+      )}
+
+      {/* Results View (after New Pet Quiz) */}
+      {view === "results" && matchedTiers && (
+        <section className="space-y-6">
+          <div className="rounded-4xl border border-warm-border bg-surface p-6 shadow-sm sm:p-8">
+            <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+              <div>
+                <span className="inline-flex items-center gap-2 rounded-full bg-forest/10 px-3.5 py-1 text-xs font-semibold uppercase tracking-[0.18em] text-forest">
+                  <Sparkles className="h-3.5 w-3.5 text-terracotta" />
+                  Your Curated Matches
+                </span>
+                <h1 className="mt-3 font-serif text-3xl font-semibold text-ink sm:text-4xl">
+                  {matchedComboId
+                    ? "Recommended Picks for Your Companion"
+                    : "No exact match configured yet"}
+                </h1>
+                {matchedComboVersion && (
+                  <p className="mt-1 text-xs text-stone-ink">
+                    Live pricing, stock &amp; color availability hydrated from our store
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrentIndex(0);
+                    setShowSaveRecModal(false);
+                    setView("quiz");
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-warm-border bg-canvas px-4 py-2 text-xs font-semibold text-ink hover:bg-muted-surface"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> Retake Questions
                 </button>
                 <Link
                   href="/store"
-                  className="inline-flex items-center gap-2 rounded-full bg-forest px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-forest-dark"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-forest px-5 py-2 text-xs font-semibold text-white hover:bg-forest-dark"
                 >
-                  <Store className="h-3.5 w-3.5" />
-                  Browse Full Store
+                  <Store className="h-3.5 w-3.5" /> Browse Full Store
                 </Link>
               </div>
             </div>
 
-            {/* Save as Pet Profile Card alongside Quiz Results */}
-            {isPetRecipient && (
-              <div className="mt-6 border-t border-warm-border/75 pt-5">
-                {userId ? (
-                  <form
-                    onSubmit={handleSavePetForm}
-                    className="flex flex-col gap-3 rounded-3xl border border-warm-border/80 bg-canvas/80 p-4 sm:flex-row sm:items-end"
+            {/* Clearly Separated Save Actions */}
+            <div className="mt-6 border-t border-warm-border/75 pt-5">
+              {!userId ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warm-border/80 bg-canvas/75 px-4 py-3 text-xs text-stone-ink">
+                  <span className="inline-flex items-center gap-2">
+                    <PawPrint className="h-4 w-4 text-terracotta" />
+                    Sign in to save your pet profile and these recommendations (your
+                    answers will be preserved).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleGuestLoginRedirect}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-forest/30 bg-forest/10 px-4 py-1.5 font-semibold text-forest hover:bg-forest hover:text-white"
                   >
-                    <div className="min-w-0 flex-1">
-                      <label
-                        htmlFor="recommend-pet-name"
-                        className="block text-[11px] font-semibold uppercase tracking-[0.14em] text-bronze"
-                      >
-                        Pet Name
-                      </label>
-                      <input
-                        id="recommend-pet-name"
-                        type="text"
-                        value={petNameInput}
-                        onChange={(e) => setPetNameInput(e.target.value)}
-                        placeholder="e.g., Bruno or Miso"
-                        className="mt-1 w-full rounded-2xl border border-warm-border bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none"
-                      />
-                    </div>
+                    <LogIn className="h-3.5 w-3.5" />
+                    Sign in to Save
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSaveRecModal(true);
+                        setFeedback(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-forest px-5 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-forest-dark"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      Save this to your pet profile
+                    </button>
 
-                    <div className="w-full sm:w-28">
-                      <label
-                        htmlFor="recommend-pet-age"
-                        className="block text-[11px] font-semibold uppercase tracking-[0.14em] text-bronze"
-                      >
-                        Age (Yrs)
-                      </label>
-                      <input
-                        id="recommend-pet-age"
-                        type="number"
-                        min={0}
-                        max={35}
-                        step="0.5"
-                        value={petAgeInput}
-                        onChange={(e) => setPetAgeInput(e.target.value)}
-                        placeholder="e.g., 2"
-                        className="mt-1 w-full rounded-2xl border border-warm-border bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none"
-                      />
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSaveRecModal(false);
+                        const name = petNameInput.trim();
+                        if (!name) {
+                          setFeedback({
+                            type: "error",
+                            text: "Enter your pet name below and click Save Pet Profile.",
+                          });
+                          setShowSaveRecModal(true);
+                          return;
+                        }
+                        void handleSavePet(false);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-bronze/35 bg-canvas px-5 py-2.5 text-xs font-semibold text-ink hover:bg-muted-surface"
+                    >
+                      <PawPrint className="h-3.5 w-3.5 text-bronze" />
+                      Save Pet Profile
+                    </button>
+                  </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="submit"
-                        disabled={savingPet}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-full bg-forest px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-forest-dark disabled:opacity-60"
-                      >
-                        {savingPet ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Save className="h-3.5 w-3.5" />
-                        )}
-                        {selectedPetId
-                          ? "Update Pet Profile"
-                          : "Save as Pet Profile"}
-                      </button>
-
-                      {selectedPetId && (
+                  {showSaveRecModal && (
+                    <form
+                      onSubmit={(e) => void handleSavePet(true, e)}
+                      className="flex flex-col gap-3 rounded-3xl border border-warm-border bg-canvas/85 p-4 sm:flex-row sm:items-end"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <label
+                          htmlFor="save-pet-name-input"
+                          className="block text-[11px] font-semibold uppercase tracking-[0.14em] text-bronze"
+                        >
+                          Pet Name *
+                        </label>
+                        <input
+                          id="save-pet-name-input"
+                          type="text"
+                          required
+                          value={petNameInput}
+                          onChange={(e) => setPetNameInput(e.target.value)}
+                          placeholder="e.g., Bruno or Miso"
+                          className="mt-1 w-full rounded-2xl border border-warm-border bg-surface px-3.5 py-2 text-sm text-ink focus:border-forest focus:outline-none"
+                        />
+                      </div>
+                      <div className="w-full sm:w-28">
+                        <label
+                          htmlFor="save-pet-age-input"
+                          className="block text-[11px] font-semibold uppercase tracking-[0.14em] text-bronze"
+                        >
+                          Age (Yrs)
+                        </label>
+                        <input
+                          id="save-pet-age-input"
+                          type="number"
+                          min={0}
+                          max={35}
+                          step="0.5"
+                          value={petAgeInput}
+                          onChange={(e) => setPetAgeInput(e.target.value)}
+                          placeholder="e.g., 2"
+                          className="mt-1 w-full rounded-2xl border border-warm-border bg-surface px-3.5 py-2 text-sm text-ink focus:border-forest focus:outline-none"
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="submit"
+                          disabled={savingPet || !matchedComboId}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-forest px-4 py-2.5 text-xs font-semibold text-white hover:bg-forest-dark disabled:opacity-50"
+                        >
+                          {savingPet && (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          )}
+                          Save With Recommendations
+                        </button>
                         <button
                           type="button"
                           disabled={savingPet}
-                          onClick={() => void persistPetProfile("createNew")}
-                          className="inline-flex items-center justify-center gap-1.5 rounded-full border border-forest/30 bg-surface px-4 py-2.5 text-xs font-semibold text-forest transition hover:bg-forest hover:text-white disabled:opacity-60"
+                          onClick={() => void handleSavePet(false)}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-bronze/35 bg-surface px-4 py-2.5 text-xs font-semibold text-ink hover:bg-muted-surface disabled:opacity-50"
                         >
-                          <Plus className="h-3.5 w-3.5" />
-                          Save as Another Pet
+                          Profile Only
                         </button>
-                      )}
-                    </div>
-                  </form>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warm-border/80 bg-canvas/75 px-4 py-3 text-xs text-stone-ink">
-                    <span className="inline-flex items-center gap-2">
-                      <PawPrint className="h-4 w-4 text-terracotta" />
-                      Want to keep these tailored picks on your account?
-                    </span>
-                    <Link
-                      href="/login"
-                      className="inline-flex items-center gap-1.5 rounded-full border border-forest/30 bg-forest/10 px-4 py-1.5 font-semibold text-forest transition hover:bg-forest hover:text-white"
-                    >
-                      <LogIn className="h-3.5 w-3.5" />
-                      Log in to save this pet profile
-                    </Link>
-                  </div>
-                )}
+                      </div>
+                    </form>
+                  )}
 
-                {saveFeedback && (
-                  <div
-                    role="status"
-                    className={`mt-3 flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-xs font-medium ${
-                      saveFeedback.type === "success"
-                        ? "border-forest/30 bg-forest/10 text-forest"
-                        : "border-terracotta/40 bg-terracotta/10 text-terracotta"
-                    }`}
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      {saveFeedback.type === "success" ? (
-                        <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      ) : (
-                        <AlertCircle className="h-4 w-4 shrink-0" />
-                      )}
-                      {saveFeedback.text}
-                    </span>
-                    {saveFeedback.type === "success" && (
-                      <Link
-                        href="/account"
-                        className="shrink-0 font-semibold underline hover:text-forest-dark"
-                      >
-                        View in Account →
-                      </Link>
+                  {/* Quick attach to existing pet without saved recommendations */}
+                  {matchedComboId &&
+                    pets.some((p) => !p.active_recommendation_snapshot) && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-stone-ink">
+                        <span>Or attach to an existing pet:</span>
+                        {pets
+                          .filter((p) => !p.active_recommendation_snapshot)
+                          .map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              disabled={savingPet}
+                              onClick={() => void handleAttachRecsToExistingPet(p)}
+                              className="rounded-full border border-forest/30 bg-forest/8 px-3 py-1 font-semibold text-forest hover:bg-forest hover:text-white"
+                            >
+                              {p.pet_name}
+                            </button>
+                          ))}
+                      </div>
                     )}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {result.picks.length === 0 ? (
-            <div className="mt-8 rounded-4xl border border-warm-border bg-surface px-6 py-16 text-center shadow-sm">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-muted-surface text-bronze">
-                <Store className="h-6 w-6" />
-              </div>
-              <h2 className="mt-4 font-serif text-2xl font-semibold text-ink sm:text-3xl">
-                Currently Restocking This Category
-              </h2>
-              <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-stone-ink">
-                Every product in your chosen category is currently out of stock.
-                Browse our full store to explore available essentials across all
-                departments.
-              </p>
-              <div className="mt-6 flex flex-wrap justify-center gap-3">
-                <Link
-                  href={`/store?department=${encodeURIComponent(activeRecipientDept)}`}
-                  className="inline-flex items-center gap-2 rounded-full bg-forest px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-forest-dark"
-                >
-                  <Store className="h-4 w-4" />
-                  Browse Full Store
-                </Link>
-                <button
-                  type="button"
-                  onClick={handleRetake}
-                  className="inline-flex items-center gap-2 rounded-full border border-warm-border bg-canvas px-5 py-3 text-sm font-medium text-ink transition hover:bg-muted-surface"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  Try Another Category
-                </button>
-              </div>
-              {recipientCategories.length > 0 && (
-                <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
-                  <span className="text-xs font-medium text-stone-ink">
-                    Live categories:
-                  </span>
-                  {recipientCategories.map((cat) => (
-                    <Link
-                      key={cat}
-                      href={`/store?department=${encodeURIComponent(
-                        activeRecipientDept
-                      )}&category=${encodeURIComponent(buildCategorySlug(cat))}`}
-                      className="rounded-full border border-warm-border bg-canvas px-3 py-1 text-xs font-medium text-ink transition hover:border-forest/40 hover:text-forest"
-                    >
-                      {cat}
-                    </Link>
-                  ))}
                 </div>
               )}
             </div>
+          </div>
+
+          {countTierItems(matchedTiers) > 0 ? (
+            <TierGrid tiers={matchedTiers} />
           ) : (
-            <div className="mt-8 space-y-7">
-              {result.picks.map((pick) => {
-                const tierAccent =
-                  pick.tier === "low"
-                    ? "bg-forest/10 text-forest border-forest/20"
-                    : pick.tier === "mid"
-                      ? "bg-bronze/10 text-bronze border-bronze/25"
-                      : "bg-terracotta/15 text-bronze border-terracotta/35";
-                const discountPct = Math.max(
-                  0,
-                  Math.min(
-                    90,
-                    Math.round(Number(pick.product.discountPercent ?? 0) || 0)
-                  )
-                );
-                const effectivePrice = getEffectivePrice(
-                  pick.product.price,
-                  discountPct
-                );
-
-                return (
-                  <div
-                    key={pick.tier}
-                    className="overflow-hidden rounded-4xl border border-warm-border bg-surface p-6 shadow-sm sm:p-8"
-                  >
-                    <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-warm-border/80 pb-4">
-                      <div>
-                        <span
-                          className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-semibold uppercase tracking-[0.14em] ${tierAccent}`}
-                        >
-                          <Award className="h-3.5 w-3.5" />
-                          {pick.tierLabel}
-                        </span>
-                        <p className="mt-2 text-sm text-stone-ink">
-                          {pick.tierSubtitle}
-                        </p>
-                      </div>
-
-                      <span className="rounded-full bg-muted-surface px-3.5 py-1 text-xs font-semibold text-bronze">
-                        {pick.tierBadge}
-                      </span>
-                    </div>
-
-                    <div className="grid items-stretch gap-7 lg:grid-cols-12">
-                      <div className="lg:col-span-5">
-                        <ProductCard product={pick.product} />
-                      </div>
-
-                      <div className="flex flex-col justify-between rounded-3xl border border-warm-border/80 bg-canvas/80 p-6 sm:p-7 lg:col-span-7">
-                        <div className="space-y-6">
-                          <div>
-                            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-forest">
-                              Why We Recommend This For You
-                            </p>
-                            <p className="mt-2.5 text-base leading-relaxed text-ink">
-                              {pick.whyRecommended}
-                            </p>
-                          </div>
-
-                          {cleanOptionalText(pick.specialty) && (
-                            <div className="min-w-0 rounded-2xl border border-warm-border/80 bg-surface p-4">
-                              <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.16em] text-bronze">
-                                <Sparkles className="h-3.5 w-3.5 shrink-0 text-terracotta" />
-                                Key Specialty
-                              </p>
-                              <p className="mt-1.5 whitespace-normal wrap-break-word text-sm leading-relaxed text-stone-ink">
-                                {cleanOptionalText(pick.specialty)}
-                              </p>
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-warm-border/80 pt-5">
-                          <div>
-                            <span className="block text-xs uppercase tracking-[0.14em] text-stone-ink">
-                              Price ({pick.product.unit})
-                            </span>
-                            <div className="flex items-baseline gap-2">
-                              <span className="font-serif text-3xl font-semibold text-ink">
-                                ₹{effectivePrice.toLocaleString("en-IN")}
-                              </span>
-                              {discountPct > 0 && (
-                                <span className="text-sm text-stone-ink line-through">
-                                  ₹
-                                  {Number(pick.product.price).toLocaleString(
-                                    "en-IN"
-                                  )}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          <span className="rounded-full bg-forest/10 px-4 py-1.5 text-xs font-medium text-forest">
-                            Use &ldquo;Add to Cart&rdquo; on the card to add
-                            directly
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {itemCount > 0 && (
-            <div className="mt-8 flex flex-col items-center justify-between gap-4 rounded-3xl border border-forest/25 bg-forest px-6 py-5 text-white sm:flex-row">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-white/15">
-                  <ShoppingBag className="h-5 w-5" />
-                </div>
-                <div>
-                  <p className="font-serif text-xl font-semibold">
-                    {itemCount} {itemCount === 1 ? "item" : "items"} in your cart
-                  </p>
-                  <p className="text-xs text-[#DFD8CC]">
-                    Current total: ₹{total.toLocaleString("en-IN")}
-                  </p>
-                </div>
-              </div>
-
+            <div className="rounded-4xl border border-warm-border bg-surface px-6 py-14 text-center shadow-sm">
+              <p className="font-serif text-2xl font-semibold text-ink">
+                No product combination assigned for these answers yet
+              </p>
+              <p className="mx-auto mt-2 max-w-md text-sm text-stone-ink">
+                Browse our full store to explore all available products and colors.
+              </p>
               <Link
-                href="/store#cart"
-                className="inline-flex items-center gap-2 rounded-full bg-surface px-5 py-2.5 text-xs font-semibold text-forest transition hover:bg-muted-surface"
+                href="/store"
+                className="mt-5 inline-flex items-center gap-2 rounded-full bg-forest px-6 py-2.5 text-sm font-semibold text-white"
               >
-                Review Cart &amp; Checkout
-                <ArrowRight className="h-3.5 w-3.5" />
+                Browse Store
               </Link>
             </div>
           )}

@@ -26,7 +26,11 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { getEffectivePrice } from "@/data/products";
+import {
+  getEffectivePrice,
+  getSelectedColorStock,
+  productHasColorVariants,
+} from "@/data/products";
 import { getCartItemKey, useCart } from "@/context/CartContext";
 import { createClient } from "@/lib/supabase/client";
 import { revalidateStoreAndAdmin } from "@/app/admin/actions";
@@ -313,14 +317,26 @@ export default function CartPanel({
     }
 
     const qtyByProductId = new Map<string, number>();
+    const qtyByProductColor = new Map<string, number>();
     for (const entry of items) {
       qtyByProductId.set(
         entry.product.id,
         (qtyByProductId.get(entry.product.id) ?? 0) + entry.quantity
       );
+      const cKey = getCartItemKey(entry.product.id, entry.selectedColor?.name);
+      qtyByProductColor.set(
+        cKey,
+        (qtyByProductColor.get(cKey) ?? 0) + entry.quantity
+      );
     }
 
-    const stockIssueItem = items.find(({ product }) => {
+    const stockIssueItem = items.find(({ product, selectedColor }) => {
+      if (productHasColorVariants(product)) {
+        const variantStock = getSelectedColorStock(product, selectedColor?.name);
+        const cKey = getCartItemKey(product.id, selectedColor?.name);
+        const requested = qtyByProductColor.get(cKey) ?? 0;
+        return variantStock <= 0 || requested > variantStock;
+      }
       const stockQty =
         product.stockQuantity ?? (product.inStock === false ? 0 : 99);
       const totalRequested = qtyByProductId.get(product.id) ?? 0;
@@ -330,13 +346,21 @@ export default function CartPanel({
     });
 
     if (stockIssueItem) {
-      const available =
-        stockIssueItem.product.stockQuantity ??
-        (stockIssueItem.product.inStock === false ? 0 : 99);
+      const hasVar = productHasColorVariants(stockIssueItem.product);
+      const available = hasVar
+        ? getSelectedColorStock(
+            stockIssueItem.product,
+            stockIssueItem.selectedColor?.name
+          )
+        : (stockIssueItem.product.stockQuantity ??
+          (stockIssueItem.product.inStock === false ? 0 : 99));
+      const colorLabel = stockIssueItem.selectedColor?.name
+        ? ` (${stockIssueItem.selectedColor.name})`
+        : "";
       setCheckoutError(
         available <= 0
-          ? `"${stockIssueItem.product.name}" is currently out of stock. Please remove it from your cart to continue.`
-          : `Only ${available} unit(s) of "${stockIssueItem.product.name}" remain in stock. Please lower the quantity in your cart.`
+          ? `"${stockIssueItem.product.name}"${colorLabel} is currently out of stock. Please remove it from your cart to continue.`
+          : `Only ${available} unit(s) of "${stockIssueItem.product.name}"${colorLabel} remain in stock. Please lower the quantity in your cart.`
       );
       return;
     }
@@ -634,15 +658,21 @@ export default function CartPanel({
               const lineTotal = effectiveUnitPrice * quantity;
               const mrpLineTotal = Number(product.price) * quantity;
 
-              const stockQty =
-                product.stockQuantity ?? (product.inStock === false ? 0 : 99);
-              const isOutOfStock = product.inStock === false || stockQty <= 0;
+              const hasVariants = productHasColorVariants(product);
+              const stockQty = hasVariants
+                ? getSelectedColorStock(product, selectedColor?.name)
+                : (product.stockQuantity ?? (product.inStock === false ? 0 : 99));
+              const isOutOfStock = hasVariants
+                ? stockQty <= 0
+                : product.inStock === false || stockQty <= 0;
               const isLowStock =
                 !isOutOfStock && stockQty >= 1 && stockQty <= 5;
-              const totalProductQtyInCart = items
-                .filter((entry) => entry.product.id === product.id)
-                .reduce((sum, entry) => sum + entry.quantity, 0);
-              const atMaxQty = isOutOfStock || totalProductQtyInCart >= stockQty;
+              const totalRelevantQtyInCart = hasVariants
+                ? quantity
+                : items
+                    .filter((entry) => entry.product.id === product.id)
+                    .reduce((sum, entry) => sum + entry.quantity, 0);
+              const atMaxQty = isOutOfStock || totalRelevantQtyInCart >= stockQty;
 
               return (
                 <div

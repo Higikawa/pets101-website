@@ -14,10 +14,12 @@ import {
   cleanOptionalText,
   formatAgeRange,
   getEffectivePrice,
+  getSelectedColorStock,
   normalizeImageList,
+  productHasColorVariants,
   type Product,
 } from "@/data/products";
-import { useCart } from "@/context/CartContext";
+import { getCartItemKey, useCart } from "@/context/CartContext";
 import ProductDetailModal from "./ProductDetailModal";
 
 interface ProductCardProps {
@@ -36,7 +38,14 @@ export default function ProductCard({
   const { items, addToCart } = useCart();
   const [justAdded, setJustAdded] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
-  const [selectedColorIdx, setSelectedColorIdx] = useState(0);
+  const hasColorVariants = productHasColorVariants(product);
+  const colors = useMemo(() => product.colorOptions ?? [], [product.colorOptions]);
+  const [selectedColorIdx, setSelectedColorIdx] = useState(() => {
+    const firstAvailable = (product.colorOptions ?? []).findIndex((c) =>
+      productHasColorVariants(product) ? (c.stock ?? 0) > 0 : true
+    );
+    return firstAvailable >= 0 ? firstAvailable : 0;
+  });
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [failedPhotoUrls, setFailedPhotoUrls] = useState<
     Record<string, boolean>
@@ -59,7 +68,6 @@ export default function ProductCard({
     []
   );
 
-  const colors = useMemo(() => product.colorOptions ?? [], [product.colorOptions]);
   const safeColorIdx =
     colors.length > 0 ? Math.min(selectedColorIdx, colors.length - 1) : -1;
   const selectedColor = safeColorIdx >= 0 ? colors[safeColorIdx] : undefined;
@@ -78,13 +86,23 @@ export default function ProductCard({
   const hasPhoto =
     currentCardPhoto.length > 0 && !failedPhotoUrls[currentCardPhoto];
 
+  const selectedCartKey = getCartItemKey(product.id, selectedColor?.name);
   const quantityInCart = items
-    .filter((entry) => entry.product.id === product.id)
+    .filter(
+      (entry) =>
+        getCartItemKey(entry.product.id, entry.selectedColor?.name) ===
+        selectedCartKey
+    )
     .reduce((sum, entry) => sum + entry.quantity, 0);
 
-  const stockQty =
+  const totalProductStock =
     product.stockQuantity ?? (product.inStock === false ? 0 : 99);
-  const isOutOfStock = product.inStock === false || stockQty <= 0;
+  const stockQty = hasColorVariants
+    ? getSelectedColorStock(product, selectedColor?.name)
+    : totalProductStock;
+  const isProductOutOfStock = product.inStock === false || totalProductStock <= 0;
+  const isColorOutOfStock = hasColorVariants && stockQty <= 0;
+  const isOutOfStock = isProductOutOfStock || isColorOutOfStock;
   const isLowStock = !isOutOfStock && stockQty >= 1 && stockQty <= 5;
   const atMaxStock = !isOutOfStock && quantityInCart >= stockQty;
   const isBuiltInSvg = currentCardPhoto.startsWith("data:image/svg+xml");
@@ -166,17 +184,15 @@ export default function ProductCard({
                   <span className="rounded-full bg-terracotta px-3 py-1 text-[11px] font-semibold text-white shadow-sm">
                     Out of Stock
                   </span>
+                ) : quantityInCart > 0 ? (
+                  <span className="rounded-full bg-forest px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm">
+                    {quantityInCart} in cart
+                  </span>
                 ) : isLowStock ? (
                   <span className="rounded-full border border-amber-300/80 bg-amber-100/95 px-2.5 py-1 text-[11px] font-semibold text-amber-900 shadow-sm backdrop-blur-sm">
                     Only {stockQty} left
                   </span>
                 ) : null}
-
-                {quantityInCart > 0 && !isOutOfStock && (
-                  <span className="rounded-full bg-forest px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm">
-                    {quantityInCart} in cart
-                  </span>
-                )}
               </div>
 
               {hasDiscount && (
@@ -219,17 +235,15 @@ export default function ProductCard({
                   <span className="rounded-full bg-terracotta px-3 py-1 text-[11px] font-semibold text-white shadow-sm">
                     Out of Stock
                   </span>
+                ) : quantityInCart > 0 ? (
+                  <span className="rounded-full bg-forest px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm">
+                    {quantityInCart} in cart
+                  </span>
                 ) : isLowStock ? (
                   <span className="rounded-full border border-amber-300/80 bg-amber-100/95 px-2.5 py-1 text-[11px] font-semibold text-amber-900 shadow-sm backdrop-blur-sm">
                     Only {stockQty} left
                   </span>
                 ) : null}
-
-                {quantityInCart > 0 && !isOutOfStock && (
-                  <span className="rounded-full bg-forest px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm">
-                    {quantityInCart} in cart
-                  </span>
-                )}
               </div>
 
               {/* Bottom Left Discount Pill */}
@@ -419,30 +433,67 @@ export default function ProductCard({
 
             {colors.length > 0 && (
               <div className="mt-3.5 flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {colors.map((color, idx) => {
                     const isSelected = idx === safeColorIdx;
+                    const variantOut =
+                      hasColorVariants && (color.stock ?? 0) <= 0;
                     return (
                       <button
                         key={`${color.name}-${color.hex}-${idx}`}
                         type="button"
-                        onClick={() => handleSelectColor(idx)}
-                        title={color.name}
-                        aria-label={`Select color ${color.name}`}
+                        disabled={variantOut}
+                        onClick={() => !variantOut && handleSelectColor(idx)}
+                        title={
+                          variantOut
+                            ? `${color.name} (Out of stock)`
+                            : hasColorVariants
+                              ? `${color.name} (${color.stock ?? 0} in stock)`
+                              : color.name
+                        }
+                        aria-label={
+                          variantOut
+                            ? `Select color ${color.name} (Out of stock)`
+                            : `Select color ${color.name}`
+                        }
                         aria-pressed={isSelected}
-                        className={`h-5 w-5 rounded-full border border-black/15 transition ${
-                          isSelected
-                            ? "ring-2 ring-forest ring-offset-2 ring-offset-surface"
-                            : "opacity-85 hover:scale-105 hover:opacity-100"
+                        className={`relative h-5 w-5 rounded-full border border-black/15 transition ${
+                          variantOut
+                            ? "cursor-not-allowed opacity-35 grayscale"
+                            : isSelected
+                              ? "ring-2 ring-forest ring-offset-2 ring-offset-surface"
+                              : "opacity-85 hover:scale-105 hover:opacity-100"
                         }`}
                         style={{ backgroundColor: color.hex }}
-                      />
+                      >
+                        {variantOut && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 m-auto h-[1.5px] w-full rotate-45 bg-terracotta"
+                          />
+                        )}
+                      </button>
                     );
                   })}
                 </div>
                 {selectedColor && (
-                  <span className="text-xs font-medium text-stone-ink">
-                    {selectedColor.name}
+                  <span className="inline-flex flex-wrap items-center gap-1.5 text-xs font-medium text-stone-ink">
+                    <span>{selectedColor.name}</span>
+                    {hasColorVariants && (
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                          isColorOutOfStock
+                            ? "bg-terracotta/12 text-terracotta"
+                            : stockQty <= 5
+                              ? "bg-amber-100 text-amber-900"
+                              : "bg-forest/10 text-forest"
+                        }`}
+                      >
+                        {isColorOutOfStock
+                          ? "Out of stock"
+                          : `${stockQty} left`}
+                      </span>
+                    )}
                   </span>
                 )}
               </div>

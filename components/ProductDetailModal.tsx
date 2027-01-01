@@ -25,6 +25,7 @@ import {
   cleanOptionalText,
   getEffectivePrice,
   mergeUniqueImages,
+  productHasColorVariants,
   type Product,
   type ProductReview,
 } from "@/data/products";
@@ -673,28 +674,67 @@ export default function ProductDetailModal({
               <div className="flex flex-wrap items-center gap-2">
                 {colors.map((color, idx) => {
                   const isSelected = idx === safeColorIdx;
+                  const hasVariants = productHasColorVariants(product);
+                  const variantOut = hasVariants && (color.stock ?? 0) <= 0;
                   return (
                     <button
                       key={`modal-${color.name}-${color.hex}-${idx}`}
                       type="button"
-                      onClick={() => handleSelectColor(idx)}
-                      title={color.name}
-                      aria-label={`Select color ${color.name}`}
+                      disabled={variantOut}
+                      onClick={() => !variantOut && handleSelectColor(idx)}
+                      title={
+                        variantOut
+                          ? `${color.name} (Out of stock)`
+                          : hasVariants
+                            ? `${color.name} (${color.stock ?? 0} in stock)`
+                            : color.name
+                      }
+                      aria-label={
+                        variantOut
+                          ? `Select color ${color.name} (Out of stock)`
+                          : `Select color ${color.name}`
+                      }
                       aria-pressed={isSelected}
-                      className={`h-6 w-6 rounded-full border border-black/15 transition ${
-                        isSelected
-                          ? "ring-2 ring-forest ring-offset-2 ring-offset-canvas"
-                          : "opacity-85 hover:scale-105 hover:opacity-100"
+                      className={`relative h-6 w-6 rounded-full border border-black/15 transition ${
+                        variantOut
+                          ? "cursor-not-allowed opacity-35 grayscale"
+                          : isSelected
+                            ? "ring-2 ring-forest ring-offset-2 ring-offset-canvas"
+                            : "opacity-85 hover:scale-105 hover:opacity-100"
                       }`}
                       style={{ backgroundColor: color.hex }}
-                    />
+                    >
+                      {variantOut && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 m-auto h-[1.5px] w-full rotate-45 bg-terracotta"
+                        />
+                      )}
+                    </button>
                   );
                 })}
               </div>
               {selectedColor && (
-                <span className="text-xs font-semibold text-ink">
-                  {selectedColor.name}
-                </span>
+                <div className="inline-flex items-center gap-2">
+                  <span className="text-xs font-semibold text-ink">
+                    {selectedColor.name}
+                  </span>
+                  {productHasColorVariants(product) && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                        (selectedColor.stock ?? 0) <= 0
+                          ? "bg-terracotta/12 text-terracotta"
+                          : (selectedColor.stock ?? 0) <= 5
+                            ? "bg-amber-100 text-amber-900"
+                            : "bg-forest/10 text-forest"
+                      }`}
+                    >
+                      {(selectedColor.stock ?? 0) <= 0
+                        ? "Out of stock"
+                        : `${selectedColor.stock} in stock`}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           )}

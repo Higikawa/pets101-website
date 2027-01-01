@@ -45,6 +45,21 @@ export interface PetProfileRow {
   life_stage: string;
   budget_tier: string;
   answers: Record<string, string> | null;
+  quiz_answers?: Record<string, string> | null;
+  active_combination_id?: string | null;
+  active_combination_version?: number | null;
+  active_recommendation_snapshot?: {
+    high?: string[];
+    mid?: string[];
+    low?: string[];
+  } | null;
+  pending_combination_version?: number | null;
+  pending_recommendation_snapshot?: {
+    high?: string[];
+    mid?: string[];
+    low?: string[];
+  } | null;
+  dismissed_combination_version?: number | null;
   created_at: string;
 }
 

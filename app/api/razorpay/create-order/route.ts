@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { cleanOptionalText, getEffectivePrice } from "@/data/products";
+import { requireCustomerOrVerifiedAdmin } from "@/lib/admin-2fa";
+import { loadColorVariantsByProductIds } from "@/lib/admin-color-variants";
 import { getRazorpayClient } from "@/lib/razorpay";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { createClient } from "@/lib/supabase/server";
 
 interface RequestedColorInput {
   name?: unknown;
@@ -48,17 +49,9 @@ interface AuthoritativeProductRow {
 
 export async function POST(req: Request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json(
-        { error: "Authentication required. Please log in to place an order." },
-        { status: 401 }
-      );
-    }
+    const auth = await requireCustomerOrVerifiedAdmin();
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const body = (await req.json().catch(() => null)) as CreateOrderBody | null;
     if (!body || !Array.isArray(body.items) || body.items.length === 0) {
@@ -194,6 +187,19 @@ export async function POST(req: Request) {
       productMap.set(row.id, row);
     }
 
+    const variantsRes = await loadColorVariantsByProductIds(
+      adminSupabase,
+      uniqueProductIds
+    );
+    const requestedQtyByProductColor = new Map<string, number>();
+    for (const entry of normalizedItems) {
+      const colorKey = `${entry.productId}::${(entry.selectedColor?.name ?? "").trim().toLowerCase()}`;
+      requestedQtyByProductColor.set(
+        colorKey,
+        (requestedQtyByProductColor.get(colorKey) ?? 0) + entry.quantity
+      );
+    }
+
     for (const [productId, requestedQty] of requestedQtyByProduct.entries()) {
       const dbProd = productMap.get(productId);
       if (!dbProd) {
@@ -201,6 +207,52 @@ export async function POST(req: Request) {
           { error: "One of the items in your cart is no longer available." },
           { status: 400 }
         );
+      }
+
+      const prodVariants = variantsRes.map.get(productId) ?? [];
+      if (prodVariants.length > 0) {
+        // Validate each requested color line against its own variant stock
+        for (const entry of normalizedItems.filter((it) => it.productId === productId)) {
+          const requestedColorName = (entry.selectedColor?.name ?? "").trim();
+          if (!requestedColorName) {
+            return NextResponse.json(
+              { error: `Please select a color for "${dbProd.name}".` },
+              { status: 400 }
+            );
+          }
+          const matchedVariant = prodVariants.find(
+            (v) => v.color_name.trim().toLowerCase() === requestedColorName.toLowerCase()
+          );
+          if (!matchedVariant) {
+            return NextResponse.json(
+              {
+                error: `Color "${requestedColorName}" is no longer available for "${dbProd.name}".`,
+              },
+              { status: 400 }
+            );
+          }
+          const colorQty =
+            requestedQtyByProductColor.get(
+              `${productId}::${requestedColorName.toLowerCase()}`
+            ) ?? entry.quantity;
+          if (matchedVariant.stock <= 0) {
+            return NextResponse.json(
+              {
+                error: `"${dbProd.name}" (${matchedVariant.color_name}) is currently out of stock.`,
+              },
+              { status: 400 }
+            );
+          }
+          if (colorQty > matchedVariant.stock) {
+            return NextResponse.json(
+              {
+                error: `Only ${matchedVariant.stock} unit(s) of "${dbProd.name}" (${matchedVariant.color_name}) remain in stock.`,
+              },
+              { status: 400 }
+            );
+          }
+        }
+        continue;
       }
 
       const stockQty =

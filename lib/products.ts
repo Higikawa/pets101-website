@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { loadColorVariantsByProductIds } from "@/lib/admin-color-variants";
 import {
   DEPARTMENTS,
   buildCategorySlug,
@@ -15,6 +16,7 @@ import {
   type ProductCategory,
   type ProductCategoryRecord,
   type ProductColorOption,
+  type ProductColorVariant,
   type ProductSubcategoryRecord,
 } from "@/data/products";
 
@@ -78,6 +80,7 @@ export interface DbProductRow {
   shelf_life?: string | null;
   gallery_images?: string[] | null;
   color_options?: ProductColorOption[] | null;
+  color_variants?: ProductColorVariant[] | null;
   min_age_years?: number | string | null;
   max_age_years?: number | string | null;
   age_min_unit?: AgeUnit | string | null;
@@ -163,10 +166,42 @@ function buildFallbackArt(
 
 export function mapDbRowToProduct(
   row: DbProductRow,
-  reviewStats?: ProductReviewAggregate
+  reviewStats?: ProductReviewAggregate,
+  colorVariants?: ProductColorVariant[]
 ): Product {
   const galleryImages = normalizeImageList(row.gallery_images);
-  const colorOptions = normalizeColorOptions(row.color_options);
+  const rawColorOptions = normalizeColorOptions(row.color_options);
+  const resolvedVariants = Array.isArray(colorVariants)
+    ? colorVariants
+    : Array.isArray(row.color_variants)
+      ? row.color_variants
+      : [];
+
+  // Merge variant rows with color_options images so both stock and photos stay intact
+  const imagesByLower = new Map<string, string[]>();
+  const hexByLower = new Map<string, string>();
+  for (const opt of rawColorOptions) {
+    const key = opt.name.trim().toLowerCase();
+    if (opt.images && opt.images.length > 0) {
+      imagesByLower.set(key, opt.images);
+    }
+    if (opt.hex) hexByLower.set(key, opt.hex);
+  }
+
+  const colorOptions: ProductColorOption[] =
+    resolvedVariants.length > 0
+      ? resolvedVariants.map((variant) => {
+          const key = variant.color_name.trim().toLowerCase();
+          const imgs = imagesByLower.get(key);
+          return {
+            name: variant.color_name,
+            hex: variant.color_hex || hexByLower.get(key) || "#2F4A3C",
+            stock: Math.max(0, Math.round(Number(variant.stock) || 0)),
+            ...(imgs && imgs.length > 0 ? { images: imgs } : {}),
+          };
+        })
+      : rawColorOptions;
+
   const firstColorImage =
     colorOptions[0]?.images?.[0] ||
     colorOptions.find((color) => (color.images?.length ?? 0) > 0)?.images?.[0] ||
@@ -181,12 +216,20 @@ export function mapDbRowToProduct(
 
   const rawQty = row.stock_quantity;
   const stockQuantity =
-    rawQty === null || rawQty === undefined
-      ? row.in_stock
-        ? 10
-        : 0
-      : Math.max(0, Math.round(Number(rawQty)));
-  const inStock = Boolean(row.in_stock) && stockQuantity > 0;
+    resolvedVariants.length > 0
+      ? resolvedVariants.reduce(
+          (sum, v) => sum + Math.max(0, Math.round(Number(v.stock) || 0)),
+          0
+        )
+      : rawQty === null || rawQty === undefined
+        ? row.in_stock
+          ? 10
+          : 0
+        : Math.max(0, Math.round(Number(rawQty)));
+  const inStock =
+    resolvedVariants.length > 0
+      ? stockQuantity > 0
+      : Boolean(row.in_stock) && stockQuantity > 0;
 
   const parseOptionalAgeNumber = (raw: unknown): number | null => {
     if (raw === null || raw === undefined || raw === "") return null;
@@ -230,6 +273,7 @@ export function mapDbRowToProduct(
     shelfLife: cleanOptionalText(row.shelf_life),
     galleryImages,
     colorOptions,
+    colorVariants: resolvedVariants,
     minAgeYears: parseOptionalAgeNumber(row.min_age_years),
     maxAgeYears: parseOptionalAgeNumber(row.max_age_years),
     ageMinUnit: parseOptionalAgeUnit(row.age_min_unit),
@@ -801,12 +845,19 @@ export async function getPaginatedStoreCatalog(
 
     const rawRows = (data ?? []) as unknown as DbProductRow[];
     const pageIds = rawRows.map((r) => r.id).filter(Boolean);
-    const statsMap = await computeReviewStatsForIds(supabase, pageIds);
+    const [statsMap, variantsRes] = await Promise.all([
+      computeReviewStatsForIds(supabase, pageIds),
+      loadColorVariantsByProductIds(supabase, pageIds),
+    ]);
 
     return {
       ...emptyBase,
       products: rawRows.map((row) =>
-        mapDbRowToProduct(row, statsMap.get(row.id))
+        mapDbRowToProduct(
+          row,
+          statsMap.get(row.id),
+          variantsRes.map.get(row.id)
+        )
       ),
       totalCount,
       currentPage: safeRequestedPage,
@@ -932,8 +983,16 @@ export async function getLiveProductsResult(): Promise<LiveProductsResult> {
       });
     }
 
-    const mappedProducts = (productsData as unknown as DbProductRow[]).map(
-      (row) => mapDbRowToProduct(row, statsMap.get(row.id))
+    const typedRows = productsData as unknown as DbProductRow[];
+    const liveIds = typedRows.map((r) => r.id).filter(Boolean);
+    const variantsRes = await loadColorVariantsByProductIds(supabase, liveIds);
+
+    const mappedProducts = typedRows.map((row) =>
+      mapDbRowToProduct(
+        row,
+        statsMap.get(row.id),
+        variantsRes.map.get(row.id)
+      )
     );
 
     return {

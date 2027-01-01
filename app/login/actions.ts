@@ -7,6 +7,7 @@ import {
   ADMIN_2FA_COOKIE_NAME,
   getAdmin2faClearCookieOptions,
 } from "@/lib/admin-2fa";
+import { createClient } from "@/lib/supabase/server";
 
 export async function clearAdmin2faCookieAction() {
   const cookieStore = await cookies();
@@ -14,6 +15,12 @@ export async function clearAdmin2faCookieAction() {
 }
 
 export async function signOutAction() {
+  try {
+    const supabase = await createClient();
+    await supabase.auth.signOut({ scope: "global" });
+  } catch {
+    // Always continue clearing local cookies even if remote revocation times out
+  }
   const cookieStore = await cookies();
   for (const cookie of cookieStore.getAll()) {
     if (cookie.name.startsWith("sb-")) {

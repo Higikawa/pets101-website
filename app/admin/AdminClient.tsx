@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -34,8 +35,10 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
   Star,
   Trash2,
+  Truck,
   User,
   Users,
   X,
@@ -57,14 +60,21 @@ import {
   type ProductCategory,
   type ProductCategoryRecord,
   type ProductColorOption,
+  type ProductColorVariant,
   type ProductSubcategoryRecord,
 } from "@/data/products";
 import type { DbProductRow } from "@/lib/products";
 import { createClient } from "@/lib/supabase/client";
 import { signOutAction } from "@/app/login/actions";
-import { buildWhatsAppBillUrl, formatShortOrderId } from "@/lib/whatsapp";
+import {
+  buildWhatsAppBillUrl,
+  buildWhatsAppShippingUpdateUrl,
+  formatExpectedArrivalDate,
+  formatShortOrderId,
+} from "@/lib/whatsapp";
 import { revalidateStoreAndAdmin } from "./actions";
 import SubcategoriesManagerPanel from "./SubcategoriesManagerPanel";
+import RecommendationsManagerPanel from "./RecommendationsManagerPanel";
 
 export interface AdminCustomerRecord {
   user_id: string;
@@ -124,6 +134,11 @@ export interface AdminOrderRecord {
   refund_history?: AdminRefundHistoryEntry[] | null;
   receipt_path?: string | null;
   paid_at?: string | null;
+  shipped_at?: string | null;
+  estimated_delivery_days?: number | null;
+  tracking_note?: string | null;
+  shipment_notified_at?: string | null;
+  closed_at?: string | null;
   created_at: string;
 }
 
@@ -136,8 +151,15 @@ interface AdminClientProps {
   initialSubcategories?: ProductSubcategoryRecord[];
   schemaReady?: boolean;
   subcategorySchemaReady?: boolean;
+  colorVariantsSchemaReady?: boolean;
   adminEmail: string;
   initialLoadError?: string | null;
+}
+
+interface ColorVariantFormRow {
+  color_name: string;
+  color_hex: string;
+  stock: string;
 }
 
 interface ProductFormState {
@@ -159,6 +181,7 @@ interface ProductFormState {
   shelf_life: string;
   gallery_images: string[];
   color_options: ProductColorOption[];
+  color_variants: ColorVariantFormRow[];
   min_age_years: string;
   max_age_years: string;
   age_min_unit: AgeUnit;
@@ -191,6 +214,7 @@ const ORDER_STATUS_FILTERS = [
   { id: "shipped", label: "Shipped" },
   { id: "delivered", label: "Delivered" },
   { id: "cancelled", label: "Cancelled" },
+  { id: "closed", label: "Closed" },
 ] as const;
 
 const ORDER_STATUS_OPTIONS = [
@@ -199,6 +223,7 @@ const ORDER_STATUS_OPTIONS = [
   { value: "Shipped", label: "Shipped" },
   { value: "Delivered", label: "Delivered" },
   { value: "Cancelled", label: "Cancelled" },
+  { value: "Closed", label: "Closed" },
 ] as const;
 
 const BOUTIQUE_COLOR_PRESETS: ProductColorOption[] = [
@@ -217,6 +242,9 @@ function getOrderStatusBadgeClass(status: string): string {
   }
   if (norm === "cancelled") {
     return "border-terracotta/40 bg-terracotta/12 text-terracotta";
+  }
+  if (norm === "closed") {
+    return "border-stone-ink/30 bg-stone-ink/10 text-stone-ink";
   }
   if (norm === "shipped" || norm === "confirmed") {
     return "border-bronze/30 bg-bronze/10 text-bronze";
@@ -447,6 +475,7 @@ function makeEmptyForm(
     shelf_life: "",
     gallery_images: [],
     color_options: [],
+    color_variants: [],
     min_age_years: "",
     max_age_years: "",
     age_min_unit: "years",
@@ -516,6 +545,18 @@ function rowToForm(
     shelf_life: row.shelf_life ?? "",
     gallery_images: seededGallery,
     color_options: existingColors,
+    color_variants:
+      Array.isArray(row.color_variants) && row.color_variants.length > 0
+        ? row.color_variants.map((v) => ({
+            color_name: v.color_name,
+            color_hex: v.color_hex || "#2F4A3C",
+            stock: String(Math.max(0, Math.round(Number(v.stock) || 0))),
+          }))
+        : existingColors.map((opt) => ({
+            color_name: opt.name,
+            color_hex: opt.hex || "#2F4A3C",
+            stock: "",
+          })),
     min_age_years:
       row.min_age_years !== null &&
       row.min_age_years !== undefined &&
@@ -583,56 +624,135 @@ function StockAuditControls({
   isUpdating: boolean;
   onAdjust: (product: DbProductRow, nextQty: number) => void;
 }) {
-  const qty = getProductStockQty(product);
-  const isOutOfStock = !product.in_stock || qty <= 0;
+  const variants: ProductColorVariant[] = Array.isArray(product.color_variants)
+    ? product.color_variants
+    : [];
+  const hasVariants = variants.length > 0;
+  const legacyColors =
+    !hasVariants && Array.isArray(product.color_options)
+      ? product.color_options
+      : [];
+  const qty = hasVariants
+    ? variants.reduce((sum, v) => sum + Math.max(0, Math.round(Number(v.stock) || 0)), 0)
+    : getProductStockQty(product);
+  const isOutOfStock = hasVariants ? qty <= 0 : !product.in_stock || qty <= 0;
   const isLowStock = !isOutOfStock && qty >= 1 && qty <= 5;
 
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <div className="inline-flex items-center rounded-full border border-warm-border bg-canvas">
-        <button
-          type="button"
-          disabled={isUpdating || qty <= 0}
-          onClick={() => onAdjust(product, Math.max(0, qty - 1))}
-          aria-label={`Decrease stock for ${product.name}`}
-          className="flex h-7 w-7 items-center justify-center rounded-l-full text-ink transition hover:bg-muted-surface disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          <Minus className="h-3 w-3" />
-        </button>
-        <span className="min-w-9 px-1.5 text-center text-xs font-semibold text-ink">
-          {isUpdating ? "..." : qty}
-        </span>
-        <button
-          type="button"
-          disabled={isUpdating}
-          onClick={() => onAdjust(product, qty + 1)}
-          aria-label={`Increase stock for ${product.name}`}
-          className="flex h-7 w-7 items-center justify-center rounded-r-full text-ink transition hover:bg-muted-surface disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          <Plus className="h-3 w-3" />
-        </button>
-      </div>
-
-      <span
-        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
-          isOutOfStock
-            ? "bg-terracotta/12 text-terracotta"
-            : isLowStock
-              ? "bg-amber-500/15 text-amber-800"
-              : "bg-forest/12 text-forest"
-        }`}
-      >
-        <span
-          className={`h-1.5 w-1.5 rounded-full ${
-            isOutOfStock
-              ? "bg-terracotta"
+  if (hasVariants) {
+    return (
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center rounded-full border border-warm-border bg-canvas px-2.5 py-1 text-xs font-semibold text-ink">
+            {qty} total
+          </span>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+              isOutOfStock
+                ? "bg-terracotta/12 text-terracotta"
+                : isLowStock
+                  ? "bg-amber-500/15 text-amber-800"
+                  : "bg-forest/12 text-forest"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                isOutOfStock
+                  ? "bg-terracotta"
+                  : isLowStock
+                    ? "bg-amber-600"
+                    : "bg-forest"
+              }`}
+            />
+            {isOutOfStock
+              ? "Out of Stock"
               : isLowStock
-                ? "bg-amber-600"
-                : "bg-forest"
+                ? "Low Stock"
+                : "In Stock"}
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {variants.map((variant, idx) => {
+            const vStock = Math.max(0, Math.round(Number(variant.stock) || 0));
+            return (
+              <span
+                key={`${variant.id ?? variant.color_name}-${idx}`}
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                  vStock === 0
+                    ? "border-terracotta/35 bg-terracotta/10 text-terracotta line-through decoration-terracotta/50"
+                    : "border-warm-border bg-canvas text-ink"
+                }`}
+                title={`${variant.color_name}: ${vStock} in stock`}
+              >
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+                  style={{ backgroundColor: variant.color_hex || "#2F4A3C" }}
+                />
+                <span>
+                  {variant.color_name}: {vStock}
+                </span>
+              </span>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex items-center rounded-full border border-warm-border bg-canvas">
+          <button
+            type="button"
+            disabled={isUpdating || qty <= 0}
+            onClick={() => onAdjust(product, Math.max(0, qty - 1))}
+            aria-label={`Decrease stock for ${product.name}`}
+            className="flex h-7 w-7 items-center justify-center rounded-l-full text-ink transition hover:bg-muted-surface disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Minus className="h-3 w-3" />
+          </button>
+          <span className="min-w-9 px-1.5 text-center text-xs font-semibold text-ink">
+            {isUpdating ? "..." : qty}
+          </span>
+          <button
+            type="button"
+            disabled={isUpdating}
+            onClick={() => onAdjust(product, qty + 1)}
+            aria-label={`Increase stock for ${product.name}`}
+            className="flex h-7 w-7 items-center justify-center rounded-r-full text-ink transition hover:bg-muted-surface disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Plus className="h-3 w-3" />
+          </button>
+        </div>
+
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+            isOutOfStock
+              ? "bg-terracotta/12 text-terracotta"
+              : isLowStock
+                ? "bg-amber-500/15 text-amber-800"
+                : "bg-forest/12 text-forest"
           }`}
-        />
-        {isOutOfStock ? "Out of Stock" : isLowStock ? "Low Stock" : "In Stock"}
-      </span>
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              isOutOfStock
+                ? "bg-terracotta"
+                : isLowStock
+                  ? "bg-amber-600"
+                  : "bg-forest"
+            }`}
+          />
+          {isOutOfStock ? "Out of Stock" : isLowStock ? "Low Stock" : "In Stock"}
+        </span>
+      </div>
+      {legacyColors.length > 0 && (
+        <p className="text-[10px] font-medium text-bronze">
+          {legacyColors.length}{" "}
+          {legacyColors.length === 1 ? "color" : "colors"} · click Edit to set
+          per-color stock
+        </p>
+      )}
     </div>
   );
 }
@@ -679,13 +799,14 @@ export default function AdminClient({
   initialSubcategories = [],
   schemaReady = true,
   subcategorySchemaReady = false,
+  colorVariantsSchemaReady = true,
   adminEmail,
   initialLoadError = null,
 }: AdminClientProps) {
   const supabase = useMemo(() => createClient(), []);
 
   const [activeTab, setActiveTab] = useState<
-    "products" | "customers" | "orders"
+    "products" | "customers" | "orders" | "recommendations"
   >("products");
   const [products, setProducts] = useState<DbProductRow[]>(initialProducts);
   const [orders, setOrders] = useState<AdminOrderRecord[]>(initialOrders);
@@ -704,6 +825,13 @@ export default function AdminClient({
   const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<
     string | null
   >(null);
+  const [confirmCloseOrderId, setConfirmCloseOrderId] = useState<string | null>(
+    null
+  );
+  const [shippingOrderId, setShippingOrderId] = useState<string | null>(null);
+  const [shippingDaysInput, setShippingDaysInput] = useState("3");
+  const [shippingTrackingInput, setShippingTrackingInput] = useState("");
+  const [shippingSendEmail, setShippingSendEmail] = useState(true);
 
   const [banner, setBanner] = useState<{
     type: "success" | "error";
@@ -715,8 +843,24 @@ export default function AdminClient({
       : null
   );
 
-  const is2faExpiryResponse = (status: number, errMsg?: string | null): boolean =>
-    status === 403 && Boolean(errMsg && /2fa|verify/i.test(errMsg));
+  const is2faExpiryResponse = useCallback(
+    (status: number, errMsg?: string | null): boolean =>
+      status === 403 && Boolean(errMsg && /2fa|verify/i.test(errMsg)),
+    []
+  );
+
+  const handleRecommendations2faCheck = useCallback(
+    (status: number, errMsg?: string | null) => {
+      if (is2faExpiryResponse(status, errMsg)) {
+        setBanner({
+          type: "error",
+          text: errMsg || "Admin 2FA verification expired. Please re-verify.",
+          needs2faReverify: true,
+        });
+      }
+    },
+    [is2faExpiryResponse]
+  );
 
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -736,6 +880,7 @@ export default function AdminClient({
   });
   const [colorNameInput, setColorNameInput] = useState("");
   const [colorHexInput, setColorHexInput] = useState("#2F4A3C");
+  const [showColorPresets, setShowColorPresets] = useState(false);
   const [activeMediaTab, setActiveMediaTab] = useState<string>("general");
   const [photoUrlInput, setPhotoUrlInput] = useState("");
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -1131,6 +1276,7 @@ export default function AdminClient({
     setForm(makeEmptyForm(defaultDept, defaultCat));
     setColorNameInput("");
     setColorHexInput("#2F4A3C");
+    setShowColorPresets(false);
     setActiveMediaTab("general");
     setPhotoUrlInput("");
     setUploadNote(null);
@@ -1146,6 +1292,7 @@ export default function AdminClient({
     setForm(rowToForm(product, sortedDepartments, sortedCategories));
     setColorNameInput("");
     setColorHexInput("#2F4A3C");
+    setShowColorPresets(false);
     setActiveMediaTab("general");
     setPhotoUrlInput("");
     setUploadNote(null);
@@ -1163,51 +1310,137 @@ export default function AdminClient({
       : "#2F4A3C";
 
     if (!trimmedName) {
-      setFormError("Enter a color name before adding a swatch.");
+      setFormError("Enter a color name before adding a row.");
+      return;
+    }
+
+    const existingOptIndex = form.color_options.findIndex(
+      (c) => c.name.toLowerCase() === trimmedName.toLowerCase()
+    );
+    const existingVarIndex = form.color_variants.findIndex(
+      (v) => v.color_name.trim().toLowerCase() === trimmedName.toLowerCase()
+    );
+
+    if (existingVarIndex >= 0) {
+      setFormError(`Duplicate color "${trimmedName}" is not allowed.`);
       return;
     }
 
     setFormError(null);
-    const existingIndex = form.color_options.findIndex(
-      (c) => c.name.toLowerCase() === trimmedName.toLowerCase()
-    );
+    const nextMediaIdx =
+      existingOptIndex >= 0 ? existingOptIndex : form.color_options.length;
 
-    if (existingIndex >= 0) {
-      setForm((prev) => ({
+    setForm((prev) => {
+      const nextColorOptions =
+        existingOptIndex >= 0
+          ? prev.color_options.map((c, idx) =>
+              idx === existingOptIndex
+                ? { ...c, name: trimmedName, hex: cleanHex }
+                : c
+            )
+          : [
+              ...prev.color_options,
+              { name: trimmedName, hex: cleanHex, images: [] },
+            ];
+      const nextVariants = [
+        ...prev.color_variants,
+        {
+          color_name: trimmedName,
+          color_hex: cleanHex,
+          stock: "",
+        },
+      ];
+      return {
         ...prev,
-        color_options: prev.color_options.map((c, idx) =>
-          idx === existingIndex
-            ? { ...c, name: trimmedName, hex: cleanHex }
-            : c
-        ),
-      }));
-      setActiveMediaTab(`color:${existingIndex}`);
-    } else {
-      const nextIndex = form.color_options.length;
-      setForm((prev) => ({
-        ...prev,
-        color_options: [
-          ...prev.color_options,
-          { name: trimmedName, hex: cleanHex, images: [] },
-        ],
-      }));
-      setActiveMediaTab(`color:${nextIndex}`);
-    }
+        color_options: nextColorOptions,
+        color_variants: nextVariants,
+      };
+    });
+    setActiveMediaTab(`color:${nextMediaIdx}`);
     setColorNameInput("");
   };
 
-  const handleRemoveColorOption = (index: number) => {
+  const handleUpdateColorVariant = (
+    index: number,
+    patch: Partial<ColorVariantFormRow>
+  ) => {
+    setForm((prev) => {
+      const target = prev.color_variants[index];
+      if (!target) return prev;
+      const oldLower = target.color_name.trim().toLowerCase();
+      const updatedVariant: ColorVariantFormRow = { ...target, ...patch };
+      const nextVariants = prev.color_variants.map((row, idx) =>
+        idx === index ? updatedVariant : row
+      );
+      let nextOptions = prev.color_options;
+      if (patch.color_name !== undefined || patch.color_hex !== undefined) {
+        const matchIdx = prev.color_options.findIndex(
+          (c) => c.name.trim().toLowerCase() === oldLower
+        );
+        const cleanHex = /^#[0-9a-fA-F]{3,8}$/.test(
+          updatedVariant.color_hex.trim()
+        )
+          ? updatedVariant.color_hex.trim().toUpperCase()
+          : "#2F4A3C";
+        if (matchIdx >= 0) {
+          nextOptions = prev.color_options.map((c, idx) =>
+            idx === matchIdx
+              ? {
+                  ...c,
+                  name: updatedVariant.color_name,
+                  hex: cleanHex,
+                }
+              : c
+          );
+        } else if (updatedVariant.color_name.trim()) {
+          nextOptions = [
+            ...prev.color_options,
+            {
+              name: updatedVariant.color_name.trim(),
+              hex: cleanHex,
+              images: [],
+            },
+          ];
+        }
+      }
+      return {
+        ...prev,
+        color_variants: nextVariants,
+        color_options: nextOptions,
+      };
+    });
+  };
+
+  const handleRemoveColorVariant = (index: number) => {
+    const removedName = form.color_variants[index]?.color_name
+      .trim()
+      .toLowerCase();
+    const optIdxToRemove = removedName
+      ? form.color_options.findIndex(
+          (c) => c.name.trim().toLowerCase() === removedName
+        )
+      : -1;
+
     setForm((prev) => ({
       ...prev,
-      color_options: prev.color_options.filter((_, idx) => idx !== index),
+      color_variants: prev.color_variants.filter((_, idx) => idx !== index),
+      color_options:
+        optIdxToRemove >= 0
+          ? prev.color_options.filter((_, idx) => idx !== optIdxToRemove)
+          : prev.color_options,
     }));
-    setActiveMediaTab((curr) => {
-      if (!curr.startsWith("color:")) return curr;
-      const currIdx = Number(curr.slice("color:".length));
-      if (Number.isNaN(currIdx) || currIdx === index) return "general";
-      if (currIdx > index) return `color:${currIdx - 1}`;
-      return curr;
-    });
+
+    if (optIdxToRemove >= 0) {
+      setActiveMediaTab((curr) => {
+        if (!curr.startsWith("color:")) return curr;
+        const currIdx = Number(curr.slice("color:".length));
+        if (Number.isNaN(currIdx) || currIdx === optIdxToRemove) {
+          return "general";
+        }
+        if (currIdx > optIdxToRemove) return `color:${currIdx - 1}`;
+        return curr;
+      });
+    }
   };
 
   const activeColorIndex = activeMediaTab.startsWith("color:")
@@ -1479,12 +1712,58 @@ export default function AdminClient({
       return;
     }
 
-    if (
+    const hasVariantRows = form.color_variants.length > 0;
+    const sanitizedVariants: {
+      color_name: string;
+      color_hex: string;
+      stock: number;
+      sort_order: number;
+    }[] = [];
+
+    if (hasVariantRows) {
+      const seenNames = new Set<string>();
+      for (let i = 0; i < form.color_variants.length; i += 1) {
+        const row = form.color_variants[i];
+        const cname = row.color_name.trim();
+        if (!cname) {
+          setFormError(`Row ${i + 1} in Colors must have a color name.`);
+          return;
+        }
+        const lower = cname.toLowerCase();
+        if (seenNames.has(lower)) {
+          setFormError(`Duplicate color name "${cname}" is not allowed.`);
+          return;
+        }
+        seenNames.add(lower);
+
+        const rawStock = row.stock.trim();
+        if (rawStock === "") {
+          setFormError(`Enter a stock quantity (0 or more) for "${cname}".`);
+          return;
+        }
+        const parsedRowStock = Number(rawStock);
+        if (!Number.isInteger(parsedRowStock) || parsedRowStock < 0) {
+          setFormError(
+            `Stock for "${cname}" must be a whole number of 0 or more.`
+          );
+          return;
+        }
+        sanitizedVariants.push({
+          color_name: cname,
+          color_hex: /^#[0-9a-fA-F]{3,8}$/.test(row.color_hex.trim())
+            ? row.color_hex.trim().toUpperCase()
+            : "#2F4A3C",
+          stock: parsedRowStock,
+          sort_order: i,
+        });
+      }
+    } else if (
       form.stock_quantity.trim() === "" ||
       Number.isNaN(parsedStock) ||
+      !Number.isInteger(parsedStock) ||
       parsedStock < 0
     ) {
-      setFormError("Available units in stock must be 0 or more.");
+      setFormError("Available units in stock must be a whole number of 0 or more.");
       return;
     }
 
@@ -1511,13 +1790,15 @@ export default function AdminClient({
 
     setSavingForm(true);
 
-    const normalizedStock = Math.max(0, Math.round(parsedStock));
+    const normalizedStock = hasVariantRows
+      ? sanitizedVariants.reduce((sum, v) => sum + v.stock, 0)
+      : Math.max(0, Math.round(parsedStock));
     const normalizedDiscount = Math.max(
       0,
       Math.min(90, Math.round(parsedDiscount || 0))
     );
     const sanitizedGallery = normalizeImageList(form.gallery_images);
-    const sanitizedColors = (
+    const baseColors = (
       Array.isArray(form.color_options) ? form.color_options : []
     )
       .map((color) => ({
@@ -1528,6 +1809,18 @@ export default function AdminClient({
         images: normalizeImageList(color.images),
       }))
       .filter((color) => color.name.length > 0);
+    const sanitizedColors = hasVariantRows
+      ? sanitizedVariants.map((variant) => {
+          const matched = baseColors.find(
+            (c) => c.name.toLowerCase() === variant.color_name.toLowerCase()
+          );
+          return {
+            name: variant.color_name,
+            hex: variant.color_hex,
+            images: matched?.images ?? [],
+          };
+        })
+      : baseColors;
     const firstColorPhoto = sanitizedColors[0]?.images?.[0] ?? "";
     const anyColorPhoto =
       sanitizedColors.find((color) => color.images.length > 0)?.images?.[0] ??
@@ -1535,7 +1828,7 @@ export default function AdminClient({
     const resolvedPrimaryImage =
       firstColorPhoto || sanitizedGallery[0] || anyColorPhoto || "";
 
-    const payload = {
+    const payload: Record<string, unknown> = {
       product_code: cleanOptionalText(form.product_code) ?? "",
       name: trimmedName,
       department: form.department,
@@ -1565,6 +1858,10 @@ export default function AdminClient({
       stock_quantity: normalizedStock,
       in_stock: normalizedStock > 0,
     };
+
+    if (colorVariantsSchemaReady || hasVariantRows) {
+      payload.color_variants = sanitizedVariants;
+    }
 
     try {
       if (editingProduct) {
@@ -2616,38 +2913,85 @@ export default function AdminClient({
     }
   };
 
+  const openShipPrompt = (order: AdminOrderRecord) => {
+    setConfirmCancelOrderId(null);
+    setConfirmCloseOrderId(null);
+    setShippingOrderId(order.id);
+    setShippingDaysInput(
+      order.estimated_delivery_days && order.estimated_delivery_days >= 1
+        ? String(order.estimated_delivery_days)
+        : "3"
+    );
+    setShippingTrackingInput(order.tracking_note ?? "");
+    setShippingSendEmail(true);
+  };
+
   const handleOrderStatusChange = async (
     order: AdminOrderRecord,
-    nextStatus: string
+    nextStatus: string,
+    shippingMeta?: {
+      estimatedDeliveryDays: number;
+      trackingNote: string;
+      sendEmail: boolean;
+    }
   ) => {
     const prevNorm = (order.status ?? "Placed").trim().toLowerCase();
     const normalizedNextStatus = formatOrderStatusLabel(nextStatus);
     const nextNorm = normalizedNextStatus.trim().toLowerCase();
-    if (prevNorm === nextNorm) return;
+    if (prevNorm === nextNorm && !shippingMeta) return;
+
+    // Intercept Shipped transitions so admin can enter arrival days & notify customer
+    if (nextNorm === "shipped" && !shippingMeta) {
+      openShipPrompt(order);
+      return;
+    }
 
     const prevPaymentNorm = String(order.payment_status ?? "")
       .trim()
       .toLowerCase();
     const shouldMarkRefundPending =
       prevNorm !== "cancelled" &&
+      prevNorm !== "closed" &&
       nextNorm === "cancelled" &&
       prevPaymentNorm === "paid";
 
     setUpdatingOrderId(order.id);
     setConfirmCancelOrderId(null);
+    setConfirmCloseOrderId(null);
 
     try {
+      const requestBody: Record<string, unknown> = {
+        status: normalizedNextStatus,
+      };
+      if (shippingMeta) {
+        requestBody.estimatedDeliveryDays = shippingMeta.estimatedDeliveryDays;
+        requestBody.trackingNote = shippingMeta.trackingNote;
+        requestBody.sendEmail = shippingMeta.sendEmail;
+      }
+
       const res = await fetch(
         `/api/admin/orders/${encodeURIComponent(order.id)}`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: normalizedNextStatus }),
+          body: JSON.stringify(requestBody),
         }
       );
       const result = (await res.json().catch(() => null)) as {
         ok?: boolean;
-        order?: { id: string; status: string; payment_status?: string | null };
+        order?: {
+          id: string;
+          status: string;
+          payment_status?: string | null;
+          shipped_at?: string | null;
+          estimated_delivery_days?: number | null;
+          tracking_note?: string | null;
+          shipment_notified_at?: string | null;
+          closed_at?: string | null;
+        };
+        emailSent?: boolean;
+        emailError?: string | null;
+        recipientEmail?: string | null;
         error?: string;
       } | null;
 
@@ -2680,12 +3024,31 @@ export default function AdminClient({
                 ...item,
                 status: confirmedStatus,
                 payment_status: confirmedPaymentStatus,
+                shipped_at: result.order?.shipped_at ?? item.shipped_at,
+                estimated_delivery_days:
+                  result.order?.estimated_delivery_days ??
+                  item.estimated_delivery_days,
+                tracking_note:
+                  result.order?.tracking_note ?? item.tracking_note,
+                shipment_notified_at:
+                  result.order?.shipment_notified_at ??
+                  item.shipment_notified_at,
+                closed_at: result.order?.closed_at ?? item.closed_at,
               }
             : item
         )
       );
 
-      if (prevNorm !== "cancelled" && nextNorm === "cancelled") {
+      if (shippingMeta) {
+        setShippingOrderId(null);
+      }
+
+      const prevHolding =
+        prevNorm !== "cancelled" && prevNorm !== "closed";
+      const nextHolding =
+        nextNorm !== "cancelled" && nextNorm !== "closed";
+
+      if (prevHolding && !nextHolding) {
         setProducts((prevProducts) =>
           prevProducts.map((prod) => {
             const qtyToRestore = order.items
@@ -2703,7 +3066,7 @@ export default function AdminClient({
             };
           })
         );
-      } else if (prevNorm === "cancelled" && nextNorm !== "cancelled") {
+      } else if (!prevHolding && nextHolding) {
         setProducts((prevProducts) =>
           prevProducts.map((prod) => {
             const qtyToDeduct = order.items
@@ -2727,12 +3090,26 @@ export default function AdminClient({
       }
 
       await revalidateStoreAndAdmin();
-      setBanner({
-        type: "success",
-        text: shouldMarkRefundPending
-          ? `Order ${formatShortOrderId(order.id)} cancelled, stock restored, and marked "Refund Pending".`
-          : `Order ${formatShortOrderId(order.id)} updated to "${confirmedStatus}".`,
-      });
+      if (shippingMeta) {
+        const emailNote = result.emailSent
+          ? ` Shipping email sent to ${result.recipientEmail || "customer"}.`
+          : shippingMeta.sendEmail && result.emailError
+            ? ` (Email not sent: ${result.emailError} — use WhatsApp Shipped Update below.)`
+            : "";
+        setBanner({
+          type: result.emailSent || !shippingMeta.sendEmail ? "success" : "error",
+          text: `Order ${formatShortOrderId(order.id)} marked Shipped (est. ${shippingMeta.estimatedDeliveryDays} ${shippingMeta.estimatedDeliveryDays === 1 ? "day" : "days"}).${emailNote}`,
+        });
+      } else {
+        setBanner({
+          type: "success",
+          text: shouldMarkRefundPending
+            ? `Order ${formatShortOrderId(order.id)} cancelled, stock restored, and marked "Refund Pending".`
+            : nextNorm === "closed"
+              ? `Order ${formatShortOrderId(order.id)} closed cleanly after refund settlement.`
+              : `Order ${formatShortOrderId(order.id)} updated to "${confirmedStatus}".`,
+        });
+      }
     } catch {
       setBanner({
         type: "error",
@@ -3122,31 +3499,31 @@ export default function AdminClient({
             <button
               type="button"
               onClick={() => setActiveTab("products")}
-              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
                 activeTab === "products"
                   ? "bg-forest text-white shadow-xs"
                   : "text-stone-ink hover:text-ink"
               }`}
             >
               <Package className="h-3.5 w-3.5" />
-              <span>Products Inventory ({products.length})</span>
+              <span>Products ({products.length})</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab("customers")}
-              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
                 activeTab === "customers"
                   ? "bg-forest text-white shadow-xs"
                   : "text-stone-ink hover:text-ink"
               }`}
             >
               <Users className="h-3.5 w-3.5" />
-              <span>Sign-Up Records ({initialCustomers.length})</span>
+              <span>Customers ({initialCustomers.length})</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab("orders")}
-              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
                 activeTab === "orders"
                   ? "bg-forest text-white shadow-xs"
                   : "text-stone-ink hover:text-ink"
@@ -3154,6 +3531,18 @@ export default function AdminClient({
             >
               <ClipboardList className="h-3.5 w-3.5" />
               <span>Orders ({orders.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("recommendations")}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                activeTab === "recommendations"
+                  ? "bg-forest text-white shadow-xs"
+                  : "text-stone-ink hover:text-ink"
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Recommendations</span>
             </button>
           </div>
         </div>
@@ -3258,6 +3647,18 @@ export default function AdminClient({
                 className="w-full rounded-full border border-warm-border bg-canvas py-2 pl-10 pr-4 text-sm text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none"
               />
             </div>
+          </div>
+        ) : activeTab === "recommendations" ? (
+          <div className="mt-4 border-t border-warm-border/70 pt-4 text-xs text-stone-ink">
+            Configure dynamic finder questions, choices, and private product-code
+            tiers (High / Mid / Low) powering{" "}
+            <Link
+              href="/recommend"
+              className="font-semibold text-forest underline hover:text-forest-dark"
+            >
+              /recommend
+            </Link>
+            . Internal product codes never leave the admin dashboard.
           </div>
         ) : (
           <div className="mt-4 space-y-3 border-t border-warm-border/70 pt-4">
@@ -4027,6 +4428,10 @@ export default function AdminClient({
             </>
           )}
         </section>
+      ) : activeTab === "recommendations" ? (
+        <RecommendationsManagerPanel
+          on2faCheck={handleRecommendations2faCheck}
+        />
       ) : (
         <section className="mt-6">
           {filteredOrders.length === 0 ? (
@@ -4114,7 +4519,22 @@ export default function AdminClient({
                           ))}
                         </select>
 
+                        {(currentStatus === "placed" ||
+                          currentStatus === "confirmed") &&
+                          shippingOrderId !== order.id && (
+                            <button
+                              type="button"
+                              disabled={isUpdating}
+                              onClick={() => openShipPrompt(order)}
+                              className="inline-flex items-center gap-1 rounded-full border border-forest/35 bg-forest/10 px-3 py-1.5 text-xs font-semibold text-forest transition hover:bg-forest hover:text-white disabled:opacity-60"
+                            >
+                              <Truck className="h-3.5 w-3.5" />
+                              Mark Shipped
+                            </button>
+                          )}
+
                         {currentStatus !== "cancelled" &&
+                          currentStatus !== "closed" &&
                           (confirmCancelOrderId === order.id ? (
                             <div className="flex items-center gap-1.5 rounded-full border border-terracotta/35 bg-terracotta/10 px-2.5 py-1">
                               <span className="text-[11px] font-semibold text-terracotta">
@@ -4153,11 +4573,249 @@ export default function AdminClient({
                             </button>
                           ))}
 
+                        {currentStatus === "cancelled" &&
+                          (() => {
+                            const payNorm = String(order.payment_status ?? "")
+                              .trim()
+                              .toLowerCase();
+                            const needsRefundFirst =
+                              payNorm === "paid" ||
+                              payNorm === "refund pending" ||
+                              payNorm === "refund initiated";
+                            if (needsRefundFirst) {
+                              return (
+                                <span className="inline-flex items-center rounded-full border border-bronze/30 bg-muted-surface px-3 py-1.5 text-[11px] font-medium text-bronze">
+                                  Refund first to close
+                                </span>
+                              );
+                            }
+                            return confirmCloseOrderId === order.id ? (
+                              <div className="flex items-center gap-1.5 rounded-full border border-forest/35 bg-forest/10 px-2.5 py-1">
+                                <span className="text-[11px] font-semibold text-forest">
+                                  Close?
+                                </span>
+                                <button
+                                  type="button"
+                                  data-testid="admin-confirm-close-btn"
+                                  disabled={isUpdating}
+                                  onClick={() =>
+                                    handleOrderStatusChange(order, "Closed")
+                                  }
+                                  className="rounded-full bg-forest px-2.5 py-0.5 text-[11px] font-semibold text-white transition hover:bg-forest-dark disabled:opacity-60"
+                                >
+                                  Confirm Close
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isUpdating}
+                                  onClick={() => setConfirmCloseOrderId(null)}
+                                  className="rounded-full px-2 py-0.5 text-[11px] font-medium text-ink hover:bg-surface"
+                                >
+                                  Keep Open
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid="admin-close-order-btn"
+                                disabled={isUpdating}
+                                onClick={() => setConfirmCloseOrderId(order.id)}
+                                className="inline-flex items-center gap-1 rounded-full border border-stone-ink/35 bg-canvas px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-forest hover:bg-forest hover:text-white disabled:opacity-60"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Close Order
+                              </button>
+                            );
+                          })()}
+
                         {isUpdating && (
                           <Loader2 className="h-4 w-4 animate-spin text-forest" />
                         )}
                       </div>
                     </div>
+
+                    {/* Inline Shipped Notification Strip */}
+                    {shippingOrderId === order.id && (
+                      <div className="mt-4 rounded-2xl border border-forest/30 bg-forest/5 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.12em] text-forest">
+                            <Truck className="h-3.5 w-3.5" />
+                            Ship Order &amp; Notify Customer
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setShippingOrderId(null)}
+                            className="rounded-full p-1 text-stone-ink hover:bg-surface hover:text-ink"
+                            aria-label="Cancel shipping update"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+                          <div>
+                            <label
+                              htmlFor={`ship-days-${order.id}`}
+                              className="block text-[11px] font-semibold text-bronze"
+                            >
+                              Arrives in (days) *
+                            </label>
+                            <input
+                              id={`ship-days-${order.id}`}
+                              type="number"
+                              min={1}
+                              max={90}
+                              step={1}
+                              value={shippingDaysInput}
+                              onChange={(e) =>
+                                setShippingDaysInput(e.target.value)
+                              }
+                              className="mt-1 w-full rounded-xl border border-warm-border bg-surface px-3 py-2 text-xs tabular-nums text-ink focus:border-forest focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor={`ship-track-${order.id}`}
+                              className="block text-[11px] font-semibold text-bronze"
+                            >
+                              Courier / Tracking Note (optional)
+                            </label>
+                            <input
+                              id={`ship-track-${order.id}`}
+                              type="text"
+                              value={shippingTrackingInput}
+                              onChange={(e) =>
+                                setShippingTrackingInput(e.target.value)
+                              }
+                              placeholder="e.g., DTDC #D12345678"
+                              className="mt-1 w-full rounded-xl border border-warm-border bg-surface px-3 py-2 text-xs text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-ink">
+                            <input
+                              type="checkbox"
+                              checked={shippingSendEmail}
+                              onChange={(e) =>
+                                setShippingSendEmail(e.target.checked)
+                              }
+                              className="h-3.5 w-3.5 accent-forest"
+                            />
+                            <span>Send shipping progress email to customer</span>
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setShippingOrderId(null)}
+                              className="rounded-full border border-warm-border bg-surface px-3.5 py-1.5 text-xs font-medium text-stone-ink hover:text-ink"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isUpdating}
+                              onClick={() => {
+                                const parsed = Number(shippingDaysInput);
+                                if (
+                                  !Number.isInteger(parsed) ||
+                                  parsed < 1 ||
+                                  parsed > 90
+                                ) {
+                                  setBanner({
+                                    type: "error",
+                                    text: "Enter a whole number of days between 1 and 90.",
+                                  });
+                                  return;
+                                }
+                                void handleOrderStatusChange(order, "Shipped", {
+                                  estimatedDeliveryDays: parsed,
+                                  trackingNote: shippingTrackingInput.trim(),
+                                  sendEmail: shippingSendEmail,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-full bg-forest px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-forest-dark disabled:opacity-60"
+                            >
+                              {isUpdating ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Truck className="h-3.5 w-3.5" />
+                              )}
+                              Confirm Shipped
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Persistent Shipping Progress & WhatsApp Update Strip on Shipped orders */}
+                    {currentStatus === "shipped" && (
+                      <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-bronze/25 bg-canvas/80 px-4 py-2.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-2 text-stone-ink">
+                          <Truck className="h-4 w-4 text-forest" />
+                          <span className="font-semibold text-ink">
+                            {order.estimated_delivery_days
+                              ? `Est. arrival: ${order.estimated_delivery_days} ${order.estimated_delivery_days === 1 ? "day" : "days"}${
+                                  formatExpectedArrivalDate(
+                                    order.shipped_at,
+                                    order.estimated_delivery_days
+                                  )
+                                    ? ` (${formatExpectedArrivalDate(order.shipped_at, order.estimated_delivery_days)})`
+                                    : ""
+                                }`
+                              : "Shipped"}
+                          </span>
+                          {order.tracking_note && (
+                            <span className="rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-medium text-bronze ring-1 ring-warm-border/70">
+                              {order.tracking_note}
+                            </span>
+                          )}
+                          {order.shipment_notified_at && (
+                            <span className="rounded-full bg-forest/10 px-2.5 py-0.5 text-[11px] font-semibold text-forest">
+                              Email sent
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openShipPrompt(order)}
+                            className="text-[11px] font-semibold text-bronze underline-offset-2 hover:underline"
+                          >
+                            Edit ETA / Resend Email
+                          </button>
+                          {(() => {
+                            const shipWaUrl = buildWhatsAppShippingUpdateUrl({
+                              invoiceNumber:
+                                order.invoice_number ||
+                                formatShortOrderId(order.id),
+                              customerPhone: order.shipping_phone || "",
+                              customerName: order.shipping_name || "",
+                              shippedAt: order.shipped_at,
+                              estimatedDays: order.estimated_delivery_days,
+                              trackingNote: order.tracking_note,
+                            });
+                            return shipWaUrl ? (
+                              <a
+                                href={shipWaUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-full border border-forest/25 bg-[#25D366]/12 px-3 py-1 text-[11px] font-semibold text-forest transition hover:bg-[#25D366] hover:text-white"
+                              >
+                                <MessageCircle className="h-3 w-3" />
+                                WhatsApp Shipped Update
+                              </a>
+                            ) : null;
+                          })()}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Closed Timestamp Strip */}
+                    {currentStatus === "closed" && order.closed_at && (
+                      <div className="mt-4 rounded-2xl border border-warm-border bg-muted-surface/50 px-4 py-2 text-xs text-stone-ink">
+                        Closed on {formatSignupDate(order.closed_at)}
+                      </div>
+                    )}
 
                     {/* Body Grid: Items on Left | Totals & Shipping Contact on Right */}
                     <div className="mt-4 grid grid-cols-1 gap-5 lg:grid-cols-12">
@@ -4950,112 +5608,239 @@ export default function AdminClient({
               </div>
 
               {/* Unified Product Photos & Color Variants Box */}
-              <div className="rounded-2xl border border-warm-border/80 bg-canvas/70 p-4">
+              <div className="rounded-2xl border border-warm-border/80 bg-canvas/55 p-4 sm:p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="text-xs font-semibold uppercase tracking-[0.14em] text-bronze">
-                      Product Photos &amp; Color Variants
+                      Colors &amp; Photos
                     </p>
                     <p className="mt-0.5 text-xs text-stone-ink">
-                      Optional — add color swatches and upload multiple photos per
-                      color or in General Photos. Leave blank for default artwork.
+                      Optional — add color variants with per-color stock and photos.
                     </p>
                   </div>
-                  <span className="rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-medium text-stone-ink">
-                    {form.color_options.length}{" "}
-                    {form.color_options.length === 1 ? "color" : "colors"}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowColorPresets((prev) => !prev)}
+                      className="rounded-full px-2.5 py-1 text-[11px] font-medium text-stone-ink transition hover:bg-surface hover:text-ink"
+                    >
+                      {showColorPresets ? "Hide presets" : "+ Presets"}
+                    </button>
+                    <span className="rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-stone-ink">
+                      {form.color_variants.length > 0
+                        ? `${form.color_variants.length} ${form.color_variants.length === 1 ? "color" : "colors"}`
+                        : `${form.color_options.length} ${form.color_options.length === 1 ? "color" : "colors"}`}
+                    </span>
+                  </div>
                 </div>
 
-                {/* Color Variant Controls */}
-                <div className="mt-3 flex flex-wrap items-center gap-2">
+                {!colorVariantsSchemaReady && (
+                  <div className="mt-3 rounded-xl border border-amber-300/80 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900">
+                    Per-color stock table migration is pending approval. You can
+                    still save non-colored products normally, and run{" "}
+                    <span className="font-mono">
+                      supabase/migrations/20270101_product_color_variants.sql
+                    </span>{" "}
+                    to enable saving per-color stock.
+                  </div>
+                )}
+
+                {/* Compact Single-Line Add Color Bar */}
+                <div className="mt-3 flex items-center gap-2">
                   <input
                     type="text"
                     value={colorNameInput}
                     onChange={(e) => setColorNameInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleAddColorOption();
+                      }
+                    }}
                     placeholder="Color name (e.g., Forest Green)"
-                    className="min-w-44 flex-1 rounded-2xl border border-warm-border bg-surface px-3.5 py-2 text-xs text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none"
+                    className="min-w-0 flex-1 rounded-full border border-warm-border bg-surface px-4 py-2 text-xs text-ink placeholder:text-stone-ink/60 focus:border-forest focus:outline-none"
                   />
 
                   <label
-                    className="flex cursor-pointer items-center gap-1.5 rounded-2xl border border-warm-border bg-surface px-2.5 py-1.5 text-xs text-ink"
-                    title="Pick hex color"
+                    className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-warm-border bg-surface p-1 transition hover:border-forest/50"
+                    title={`Pick color (${colorHexInput.toUpperCase()})`}
                   >
                     <input
                       type="color"
                       value={colorHexInput}
                       onChange={(e) => setColorHexInput(e.target.value)}
-                      className="h-5 w-5 cursor-pointer rounded-full border-0 bg-transparent p-0"
+                      className="h-6 w-6 cursor-pointer rounded-full border-0 bg-transparent p-0"
                     />
-                    <span className="font-mono text-[11px] uppercase text-stone-ink">
-                      {colorHexInput}
-                    </span>
                   </label>
 
                   <button
                     type="button"
                     disabled={uploadingImage}
                     onClick={handleAddColorOption}
-                    className="inline-flex items-center gap-1 rounded-full bg-forest px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-forest-dark disabled:cursor-not-allowed disabled:opacity-60"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-forest px-4 py-2 text-xs font-semibold text-white transition hover:bg-forest-dark disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     Add Color
                   </button>
                 </div>
 
-                {/* Quick Boutique Preset Swatches */}
-                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-stone-ink">Presets:</span>
-                  {BOUTIQUE_COLOR_PRESETS.map((preset) => (
-                    <button
-                      key={preset.name}
-                      type="button"
-                      onClick={() => {
-                        setColorNameInput(preset.name);
-                        setColorHexInput(preset.hex);
-                      }}
-                      title={`${preset.name} (${preset.hex})`}
-                      className="inline-flex items-center gap-1 rounded-full border border-warm-border bg-surface px-2 py-0.5 text-[11px] text-ink transition hover:border-forest/40"
-                    >
-                      <span
-                        className="h-2.5 w-2.5 rounded-full border border-black/15"
-                        style={{ backgroundColor: preset.hex }}
-                      />
-                      {preset.name}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Added Color Swatch Chips */}
-                {form.color_options.length > 0 && (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {form.color_options.map((swatch, idx) => (
-                      <span
-                        key={`${swatch.name}-${idx}`}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-warm-border bg-surface py-1 pl-2 pr-2.5 text-xs font-medium text-ink shadow-2xs"
+                {/* Collapsible Boutique Preset Swatches */}
+                {showColorPresets && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-stone-ink">Presets:</span>
+                    {BOUTIQUE_COLOR_PRESETS.map((preset) => (
+                      <button
+                        key={preset.name}
+                        type="button"
+                        onClick={() => {
+                          setColorNameInput(preset.name);
+                          setColorHexInput(preset.hex);
+                        }}
+                        title={`${preset.name} (${preset.hex})`}
+                        className="inline-flex items-center gap-1 rounded-full border border-warm-border bg-surface px-2.5 py-0.5 text-[11px] text-ink transition hover:border-forest/40"
                       >
                         <span
-                          className="h-3.5 w-3.5 shrink-0 rounded-full border border-black/15"
-                          style={{ backgroundColor: swatch.hex }}
+                          className="h-2.5 w-2.5 rounded-full border border-black/15"
+                          style={{ backgroundColor: preset.hex }}
                         />
-                        <span>{swatch.name}</span>
-                        <button
-                          type="button"
-                          disabled={uploadingImage}
-                          onClick={() => handleRemoveColorOption(idx)}
-                          aria-label={`Remove ${swatch.name}`}
-                          className="ml-0.5 rounded-full p-0.5 text-stone-ink transition hover:bg-terracotta/15 hover:text-terracotta disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
+                        {preset.name}
+                      </button>
                     ))}
                   </div>
                 )}
 
-                {/* Subsection Tabs: General Photos + Each Added Color */}
-                <div className="mt-4 border-t border-warm-border/75 pt-4">
-                  <div className="flex flex-wrap gap-2">
+                {/* Per-Color Stock Ledger Table (always visible whenever colors exist) */}
+                {form.color_variants.length > 0 && (() => {
+                  const variantTotal = form.color_variants.reduce((sum, row) => {
+                    const trimmed = row.stock.trim();
+                    const n = Number(trimmed);
+                    return (
+                      sum +
+                      (trimmed !== "" && Number.isInteger(n) && n >= 0 ? n : 0)
+                    );
+                  }, 0);
+                  const hasBlankStock = form.color_variants.some(
+                    (row) => row.stock.trim() === ""
+                  );
+                  return (
+                    <div className="mt-3 overflow-hidden rounded-2xl border border-warm-border/80 bg-surface">
+                      <div className="grid grid-cols-[minmax(0,1fr)_5.5rem_3.5rem] items-center gap-2 border-b border-warm-border/75 bg-muted-surface/45 px-3.5 py-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-bronze sm:grid-cols-[minmax(0,1fr)_6.5rem_4rem]">
+                        <span>Color Name</span>
+                        <span>Stock</span>
+                        <span className="text-right">Remove</span>
+                      </div>
+                      <div className="divide-y divide-warm-border/55">
+                        {form.color_variants.map((variant, idx) => {
+                          const rawVal = variant.stock.trim();
+                          const numVal = Number(rawVal);
+                          const isZeroStock =
+                            rawVal !== "" &&
+                            Number.isInteger(numVal) &&
+                            numVal === 0;
+                          return (
+                            <div
+                              key={`variant-row-${idx}`}
+                              className={`grid grid-cols-[minmax(0,1fr)_5.5rem_3.5rem] items-center gap-2 px-3.5 py-2 transition sm:grid-cols-[minmax(0,1fr)_6.5rem_4rem] ${
+                                isZeroStock
+                                  ? "bg-terracotta/5"
+                                  : "hover:bg-canvas/40"
+                              }`}
+                            >
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <input
+                                  type="color"
+                                  value={
+                                    /^#[0-9a-fA-F]{3,8}$/.test(variant.color_hex)
+                                      ? variant.color_hex
+                                      : "#2F4A3C"
+                                  }
+                                  onChange={(e) =>
+                                    handleUpdateColorVariant(idx, {
+                                      color_hex: e.target.value,
+                                    })
+                                  }
+                                  aria-label={`Color swatch for ${variant.color_name || `row ${idx + 1}`}`}
+                                  className="h-5 w-5 shrink-0 cursor-pointer rounded-full border border-black/15 bg-transparent p-0"
+                                />
+                                <input
+                                  type="text"
+                                  value={variant.color_name}
+                                  onChange={(e) =>
+                                    handleUpdateColorVariant(idx, {
+                                      color_name: e.target.value,
+                                    })
+                                  }
+                                  placeholder="Color name"
+                                  aria-label={`Color name for row ${idx + 1}`}
+                                  className="w-full min-w-0 rounded-lg bg-transparent px-1.5 py-1 text-xs font-medium text-ink transition hover:bg-canvas focus:bg-canvas focus:outline-none focus:ring-1 focus:ring-forest/40"
+                                />
+                              </div>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1}
+                                value={variant.stock}
+                                onChange={(e) =>
+                                  handleUpdateColorVariant(idx, {
+                                    stock: e.target.value,
+                                  })
+                                }
+                                placeholder="Qty"
+                                aria-label={`Stock for ${variant.color_name || `row ${idx + 1}`}`}
+                                className={`w-full rounded-lg px-2 py-1 text-xs tabular-nums transition focus:outline-none focus:ring-1 focus:ring-forest/40 ${
+                                  isZeroStock
+                                    ? "bg-terracotta/12 font-semibold text-terracotta"
+                                    : rawVal === ""
+                                      ? "bg-amber-50 text-amber-900 placeholder:text-amber-700/60"
+                                      : "bg-canvas/70 font-medium text-ink hover:bg-canvas"
+                                }`}
+                              />
+                              <div className="text-right">
+                                <button
+                                  type="button"
+                                  disabled={uploadingImage}
+                                  onClick={() => handleRemoveColorVariant(idx)}
+                                  aria-label={`Remove ${variant.color_name || `color row ${idx + 1}`}`}
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-stone-ink transition hover:bg-terracotta/12 hover:text-terracotta disabled:cursor-not-allowed disabled:opacity-40"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-warm-border/75 bg-muted-surface/35 px-3.5 py-2.5 text-xs">
+                        <span className="text-stone-ink">
+                          {hasBlankStock
+                            ? "Enter stock for each color before saving."
+                            : `Sum of ${form.color_variants.length} ${form.color_variants.length === 1 ? "color" : "colors"}`}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span
+                            id="admin-stock-qty"
+                            className="font-semibold tabular-nums text-ink"
+                          >
+                            Total stock: {variantTotal}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              variantTotal > 0
+                                ? "bg-forest/12 text-forest"
+                                : "bg-terracotta/12 text-terracotta"
+                            }`}
+                          >
+                            {variantTotal > 0 ? "In Stock" : "Out of Stock"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Subsection Underline Tabs: General Photos + Each Added Color */}
+                <div className="mt-4 pt-2">
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-warm-border/75">
                     <button
                       type="button"
                       disabled={uploadingImage}
@@ -5063,13 +5848,13 @@ export default function AdminClient({
                         setActiveMediaTab("general");
                         setUploadNote(null);
                       }}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                      className={`-mb-px inline-flex items-center gap-1.5 border-b-2 pb-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                         !isColorTabActive
-                          ? "bg-forest text-white shadow-xs"
-                          : "border border-warm-border bg-surface text-stone-ink hover:text-ink"
+                          ? "border-forest text-forest"
+                          : "border-transparent text-stone-ink hover:text-ink"
                       }`}
                     >
-                      <span>General Photos ({form.gallery_images.length})</span>
+                      <span>General ({form.gallery_images.length})</span>
                     </button>
 
                     {form.color_options.map((swatch, idx) => {
@@ -5085,14 +5870,14 @@ export default function AdminClient({
                             setActiveMediaTab(tabKey);
                             setUploadNote(null);
                           }}
-                          className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                          className={`-mb-px inline-flex items-center gap-1.5 border-b-2 pb-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                             isActive
-                              ? "bg-forest text-white shadow-xs"
-                              : "border border-warm-border bg-surface text-stone-ink hover:text-ink"
+                              ? "border-forest text-forest"
+                              : "border-transparent text-stone-ink hover:text-ink"
                           }`}
                         >
                           <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/50"
+                            className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
                             style={{ backgroundColor: swatch.hex }}
                           />
                           <span>
@@ -5233,46 +6018,48 @@ export default function AdminClient({
                 </div>
               </div>
 
-              {/* Available Units in Stock (auto-syncs in_stock) */}
-              <div className="rounded-2xl border border-warm-border/80 bg-canvas/70 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label
-                    htmlFor="admin-stock-qty"
-                    className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze"
-                  >
-                    Available Units in Stock *
-                  </label>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                      Number(form.stock_quantity) > 0
-                        ? "bg-forest/12 text-forest"
-                        : "bg-terracotta/12 text-terracotta"
-                    }`}
-                  >
-                    {Number(form.stock_quantity) > 0
-                      ? "In Stock (Auto)"
-                      : "Out of Stock (Auto)"}
-                  </span>
+              {/* Available Units in Stock (only shown here when there are no color variants; variant sum lives in the Colors table footer) */}
+              {form.color_variants.length === 0 && (
+                <div className="rounded-2xl border border-warm-border/80 bg-canvas/55 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="admin-stock-qty"
+                      className="block text-xs font-semibold uppercase tracking-[0.14em] text-bronze"
+                    >
+                      Available Units in Stock *
+                    </label>
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                        Number(form.stock_quantity) > 0
+                          ? "bg-forest/12 text-forest"
+                          : "bg-terracotta/12 text-terracotta"
+                      }`}
+                    >
+                      {Number(form.stock_quantity) > 0
+                        ? "In Stock (Auto)"
+                        : "Out of Stock (Auto)"}
+                    </span>
+                  </div>
+                  <input
+                    id="admin-stock-qty"
+                    type="number"
+                    required
+                    min={0}
+                    step={1}
+                    value={form.stock_quantity}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      const numeric = Number(nextVal);
+                      setForm((prev) => ({
+                        ...prev,
+                        stock_quantity: nextVal,
+                        in_stock: !Number.isNaN(numeric) && numeric > 0,
+                      }));
+                    }}
+                    className="mt-2 w-full rounded-2xl border border-warm-border bg-surface px-4 py-2.5 text-sm tabular-nums text-ink focus:border-forest focus:outline-none"
+                  />
                 </div>
-                <input
-                  id="admin-stock-qty"
-                  type="number"
-                  required
-                  min={0}
-                  step={1}
-                  value={form.stock_quantity}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    const numeric = Number(nextVal);
-                    setForm((prev) => ({
-                      ...prev,
-                      stock_quantity: nextVal,
-                      in_stock: !Number.isNaN(numeric) && numeric > 0,
-                    }));
-                  }}
-                  className="mt-2 w-full rounded-2xl border border-warm-border bg-surface px-4 py-2.5 text-sm text-ink focus:border-forest focus:outline-none"
-                />
-              </div>
+              )}
 
               {formError && (
                 <div

@@ -55,10 +55,10 @@ export default function ContactPage() {
             </h2>
             <p className="mt-1 text-sm text-stone-ink">
               <a
-                href="mailto:care@petsandhuman.in"
+                href="mailto:petsandhuman04@gmail.com"
                 className="break-all font-semibold text-forest hover:underline"
               >
-                care@petsandhuman.in
+                petsandhuman04@gmail.com
               </a>
             </p>
           </div>

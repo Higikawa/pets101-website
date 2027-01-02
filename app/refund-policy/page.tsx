@@ -102,10 +102,10 @@ export default function RefundPolicyPage() {
               </a>
               , WhatsApp, or email at{" "}
               <a
-                href="mailto:care@petsandhuman.in"
+                href="mailto:petsandhuman04@gmail.com"
                 className="font-medium text-forest underline"
               >
-                care@petsandhuman.in
+                petsandhuman04@gmail.com
               </a>
               .
             </p>

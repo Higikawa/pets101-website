@@ -118,10 +118,10 @@ export default function ShippingPolicyPage() {
               <li className="flex items-center gap-2">
                 <Mail className="h-4 w-4 text-forest" />
                 <a
-                  href="mailto:care@petsandhuman.in"
+                  href="mailto:petsandhuman04@gmail.com"
                   className="font-medium text-forest underline"
                 >
-                  care@petsandhuman.in
+                  petsandhuman04@gmail.com
                 </a>
               </li>
             </ul>

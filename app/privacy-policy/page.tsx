@@ -99,10 +99,10 @@ export default function PrivacyPolicyPage() {
               anytime from your Account page. To request data deletion or ask
               privacy questions, contact us at{" "}
               <a
-                href="mailto:care@petsandhuman.in"
+                href="mailto:petsandhuman04@gmail.com"
                 className="font-medium text-forest underline"
               >
-                care@petsandhuman.in
+                petsandhuman04@gmail.com
               </a>{" "}
               or call{" "}
               <a

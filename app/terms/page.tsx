@@ -102,10 +102,10 @@ export default function TermsPage() {
               jurisdiction of courts in Chennai, Tamil Nadu. For questions,
               contact{" "}
               <a
-                href="mailto:care@petsandhuman.in"
+                href="mailto:petsandhuman04@gmail.com"
                 className="font-medium text-forest underline"
               >
-                care@petsandhuman.in
+                petsandhuman04@gmail.com
               </a>{" "}
               or{" "}
               <a

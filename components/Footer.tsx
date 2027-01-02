@@ -2,11 +2,51 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Mail, MessageCircle, Phone, ShieldCheck, Truck } from "lucide-react";
+import {
+  DEFAULT_SITE_INFO_SECTIONS,
+  SITE_INFO_ANCHOR_BY_KEY,
+  STORE_CONTACT_EMAIL,
+} from "@/lib/site-info";
+
+interface FooterSectionMeta {
+  key: string;
+  title: string;
+  is_visible: boolean;
+}
 
 export default function Footer() {
   const [logoError, setLogoError] = useState(false);
+  const [visibleSections, setVisibleSections] = useState<FooterSectionMeta[]>(
+    () =>
+      DEFAULT_SITE_INFO_SECTIONS.map((s) => ({
+        key: s.key,
+        title: s.title,
+        is_visible: true,
+      }))
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadFooterSections() {
+      try {
+        const res = await fetch("/api/site-info");
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          sections?: FooterSectionMeta[];
+        } | null;
+        if (cancelled || !res.ok || !Array.isArray(data?.sections)) return;
+        setVisibleSections(data.sections.filter((s) => s.is_visible));
+      } catch {
+        // Keep default links on transient network failure
+      }
+    }
+    void loadFooterSections();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
     <footer className="relative mt-14 sm:mt-20">
@@ -79,11 +119,18 @@ export default function Footer() {
               Explore
             </h4>
             <ul className="space-y-2.5 text-sm text-[#D8D2C8]">
-              <li>
-                <Link href="/" className="transition hover:text-white">
-                  Our Story
-                </Link>
-              </li>
+              {visibleSections.some((s) => s.key === "our_story") && (
+                <li>
+                  <Link
+                    href="/about"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="transition hover:text-white"
+                  >
+                    Our Story
+                  </Link>
+                </li>
+              )}
               <li>
                 <Link href="/store" className="transition hover:text-white">
                   Visit Online Store
@@ -94,26 +141,24 @@ export default function Footer() {
                   Guided Product Recommendation
                 </Link>
               </li>
-              <li>
-                <Link href="/privacy-policy" className="transition hover:text-white">
-                  Privacy Policy
-                </Link>
-              </li>
-              <li>
-                <Link href="/terms" className="transition hover:text-white">
-                  Terms &amp; Conditions
-                </Link>
-              </li>
-              <li>
-                <Link href="/refund-policy" className="transition hover:text-white">
-                  Cancellation &amp; Refund Policy
-                </Link>
-              </li>
-              <li>
-                <Link href="/shipping-policy" className="transition hover:text-white">
-                  Shipping Policy
-                </Link>
-              </li>
+              {visibleSections
+                .filter((s) => s.key !== "our_story")
+                .map((section) => {
+                  const anchor =
+                    SITE_INFO_ANCHOR_BY_KEY[section.key] ?? section.key;
+                  return (
+                    <li key={section.key}>
+                      <Link
+                        href={`/about#${anchor}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="transition hover:text-white"
+                      >
+                        {section.title}
+                      </Link>
+                    </li>
+                  );
+                })}
               <li>
                 <Link href="/contact" className="transition hover:text-white">
                   Contact Us
@@ -151,7 +196,12 @@ export default function Footer() {
               </li>
               <li className="flex items-center gap-2.5">
                 <Mail className="h-4 w-4 shrink-0 text-terracotta" />
-                <span className="break-all sm:break-normal">care@petsandhuman.in</span>
+                <a
+                  href={`mailto:${STORE_CONTACT_EMAIL}`}
+                  className="break-all hover:underline sm:break-normal"
+                >
+                  {STORE_CONTACT_EMAIL}
+                </a>
               </li>
             </ul>
             <p className="pt-1 text-xs text-[#BDB5A9]">

@@ -18,6 +18,7 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  BookOpen,
   Check,
   CheckCircle2,
   ClipboardList,
@@ -75,6 +76,7 @@ import {
 import { revalidateStoreAndAdmin } from "./actions";
 import SubcategoriesManagerPanel from "./SubcategoriesManagerPanel";
 import RecommendationsManagerPanel from "./RecommendationsManagerPanel";
+import AboutUsManagerPanel from "./AboutUsManagerPanel";
 
 export interface AdminCustomerRecord {
   user_id: string;
@@ -806,7 +808,7 @@ export default function AdminClient({
   const supabase = useMemo(() => createClient(), []);
 
   const [activeTab, setActiveTab] = useState<
-    "products" | "customers" | "orders" | "recommendations"
+    "products" | "customers" | "orders" | "recommendations" | "about"
   >("products");
   const [products, setProducts] = useState<DbProductRow[]>(initialProducts);
   const [orders, setOrders] = useState<AdminOrderRecord[]>(initialOrders);
@@ -3544,6 +3546,18 @@ export default function AdminClient({
               <Sparkles className="h-3.5 w-3.5" />
               <span>Recommendations</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("about")}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                activeTab === "about"
+                  ? "bg-forest text-white shadow-xs"
+                  : "text-stone-ink hover:text-ink"
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span>About Us</span>
+            </button>
           </div>
         </div>
 
@@ -3659,6 +3673,19 @@ export default function AdminClient({
               /recommend
             </Link>
             . Internal product codes never leave the admin dashboard.
+          </div>
+        ) : activeTab === "about" ? (
+          <div className="mt-4 border-t border-warm-border/70 pt-4 text-xs text-stone-ink">
+            Manage Our Story and store policy sections shown together on{" "}
+            <Link
+              href="/about"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-forest underline hover:text-forest-dark"
+            >
+              /about
+            </Link>
+            . Toggle any section on or off anytime.
           </div>
         ) : (
           <div className="mt-4 space-y-3 border-t border-warm-border/70 pt-4">
@@ -4432,6 +4459,8 @@ export default function AdminClient({
         <RecommendationsManagerPanel
           on2faCheck={handleRecommendations2faCheck}
         />
+      ) : activeTab === "about" ? (
+        <AboutUsManagerPanel on2faCheck={handleRecommendations2faCheck} />
       ) : (
         <section className="mt-6">
           {filteredOrders.length === 0 ? (
